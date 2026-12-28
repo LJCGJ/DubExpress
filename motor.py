@@ -135,7 +135,7 @@ def encaixar(x, n, guia=None):
 
 
 def posicionar(x, n, guia=None):
-    src = blocos(x)
+    src = blocos(x, pausa=24)
     alvo = blocos(guia, pausa=24) if guia is not None else []
     avisos = []
     if guia is not None and not alvo:
@@ -144,7 +144,7 @@ def posicionar(x, n, guia=None):
     if len(src) == len(alvo) and len(src) > 1:
         pares = list(zip(src, alvo))
     else:
-        if len(alvo) > 1:
+        if alvo and len(src) != len(alvo):
             avisos.append("Pausas diferentes. Confira ou divida a fala.")
         pares = [((0, len(x)), (a, b))]
     out = np.zeros(n, dtype="f")

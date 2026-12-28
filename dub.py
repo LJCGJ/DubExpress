@@ -154,7 +154,6 @@ def executar(a):
         relatorio.append(r)
         avisos = r["avisos"]
         colide = ini < fim_anterior
-        fim_anterior = max(fim_anterior, fim)
         if r["cps"] > 17:
             avisos.append("Texto denso. Teste uma versão curta.")
         if r["cps"] < 6:
@@ -164,6 +163,8 @@ def executar(a):
         if colide or l.get("overlapped"):
             avisos.append("Sobreposição. Confira os personagens e tempos.")
         if a.roteiro:
+            # Na análise de texto, informe todas as sobreposições do roteiro.
+            fim_anterior = max(fim_anterior, fim)
             continue
         print(f"[{k+1}/{len(linhas)}] {i}", flush=True)
         try:
@@ -184,15 +185,17 @@ def executar(a):
                 ex = ESTILOS[estilo]
             else:
                 raise ValueError(f"Estilo não reconhecido: {estilo}")
-            r["expressao"] = ex
+            expressoes = {}
             opcoes = []
             if a.neural:
                 if not texto:
                     raise ValueError("Texto PT-BR vazio")
+                r["expressao_solicitada"] = ex
                 for j in range(a.tomadas):
                     nome = f"{i}_t{j+1}"
-                    intensidade_j = np.clip(ex + [0, -.07, .06][j], .30, .80)
-                    x = sintetizador.gerar(texto, refs.get(r["personagem"]), float(intensidade_j),
+                    intensidade_j = round(float(np.clip(ex + [0, -.07, .06][j], .30, .80)), 2)
+                    expressoes[nome] = intensidade_j
+                    x = sintetizador.gerar(texto, refs.get(r["personagem"]), intensidade_j,
                                            pasta/"trechos"/f"{nome}.wav", 101 + 3*k+j)
                     opcoes.append((nome, x))
                 avisos.append("Confira pronúncia, palavras e interpretação")
@@ -219,10 +222,14 @@ def executar(a):
                 if bb:
                     r["guia_inicio_ms"] = round(bb[0][0]*1000/SR)
                     r["guia_fim_ms"] = round(bb[-1][1]*1000/SR)
-            r.update(info, tomada=nome, bruto_ms=round(len(x)*1000/SR), audio=True)
             salvar(pasta/"trechos"/f"{i}_antes.wav", x)
             salvar(pasta/"trechos"/f"{i}_depois.wav", y)
             trilha[ini:fim] = y
+            # Só a montagem bem-sucedida ocupa a janela. Uma recusa não bloqueia a próxima.
+            fim_anterior = fim
+            r.update(info, tomada=nome, bruto_ms=round(len(x)*1000/SR), audio=True)
+            if a.neural:
+                r["expressao"] = expressoes[nome]
             quant += 1
             r["estado"] = "conferir" if avisos else "encaixada"
         except (ValueError, RuntimeError, OSError) as err:

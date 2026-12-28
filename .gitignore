@@ -1,0 +1,24 @@
+# Ambiente e cache do Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.env
+.env.local
+
+# Instalador e modelos locais
+/modelos/
+/pacotes/
+/temporarios/
+/ffmpeg.exe
+/ffprobe.exe
+
+# Referências pessoais, gravações e saídas
+/vozes/
+/vozes.json
+/gravacoes/
+/resultados/
+audio_cache/
+*.wav
+*.mp4

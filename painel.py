@@ -27,6 +27,9 @@ def publicar(linhas, pasta, quant):
         dados = f'{r["cps"]} caracteres/s &nbsp; · &nbsp; {escape(r["estilo"])}'
         if r["audio"]:
             dados += f' &nbsp; · &nbsp; {r["taxa"]:.3f}× &nbsp; · &nbsp; sobra de {r["folga_ms"]} ms &nbsp; · &nbsp; {r["blocos"]} bloco(s)'
+        if r["audio"] and "expressao_solicitada" in r:
+            dados += (f' &nbsp; · &nbsp; tomada {escape(r["tomada"])}'
+                      f' &nbsp; · &nbsp; intensidade aplicada {r["expressao"]:.2f}')
         midia = "".join(audio(f"trechos/{i}_{s}.wav", t) for s,t in [
             ("guia","Voz original"), ("antes","Tomada sem ajuste"), ("depois","Dentro da janela")])
         if (pasta/"trechos"/f"{i}_t1.wav").exists():

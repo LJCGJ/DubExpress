@@ -13,8 +13,8 @@ RAIZ = Path(__file__).resolve().parent
 def abrir():
     tela = tk.Tk()
     tela.title("DubExpress • laboratório local")
-    tela.geometry("720x520")
-    tela.minsize(640, 490)
+    tela.geometry("720x560")
+    tela.minsize(640, 530)
     corpo = ttk.Frame(tela, padding=24)
     corpo.pack(expand=True, fill="both")
     corpo.columnconfigure(0, weight=1)
@@ -24,6 +24,7 @@ def abrir():
     botoes = []
     processo = None
     parcial = tk.BooleanVar(value=True)
+    usar_guia = tk.BooleanVar(value=False)
 
     def executar(tipo):
         nonlocal processo
@@ -58,6 +59,13 @@ def abrir():
         if tipo != "roteiro":
             if parcial.get():
                 args += ["--limite", "3"]
+            if usar_guia.get():
+                guia = filedialog.askopenfilename(
+                    title="Voz original isolada desde o início do vídeo",
+                    filetypes=[("Áudio WAV", "*.wav")])
+                if not guia:
+                    return
+                args += ["--guia", guia]
             if video.get():
                 mp4 = filedialog.askopenfilename(title="Vídeo de comparação", filetypes=[("MP4", "*.mp4")])
                 if not mp4:
@@ -91,6 +99,8 @@ def abrir():
         botoes.append(botao)
     video = tk.BooleanVar()
     ttk.Checkbutton(corpo, text="Testar só as três primeiras falas de áudio", variable=parcial).grid(sticky="w", pady=(10,2))
+    ttk.Checkbutton(corpo, text="Selecionar voz original isolada (WAV) para guiar as pausas",
+                    variable=usar_guia).grid(sticky="w")
     ttk.Checkbutton(corpo, text="Criar MP4 para conferir a sincronia com a imagem", variable=video).grid(sticky="w")
     ttk.Label(corpo, textvariable=estado, wraplength=560).grid(sticky="w", pady=12)
     tela.mainloop()
