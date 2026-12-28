@@ -1,0 +1,79 @@
+# DubExpress 0.1 • laboratório local de dublagem
+
+O experimento começa com uma tradução pronta. Compare a voz bruta com a versão encaixada e veja o vídeo sem alterar o projeto Dub. O primeiro teste recomendado usa as três primeiras falas de uma adaptação das legendas do seu vídeo de Borderlands. O roteiro de 19 falas é uma hipótese de direção em PT-BR. Confira o sentido no inglês original antes de publicar. O arquivo de vídeo e as vozes não estão incluídos.
+
+## Windows 11
+
+1. Extraia a pasta completa, de preferência para D:\DubExpress. Instale o [Python 3.11 x64](https://www.python.org/downloads/windows/) com Launcher e Tcl/Tk. Coloque o [ffmpeg.exe](https://ffmpeg.org/download.html) ao lado de Abrir.cmd ou use o FFmpeg já disponível no PATH.
+2. Abra **Abrir.cmd**. Ele cria um ambiente Python isolado e instala NumPy na primeira vez. Para examinar um cache existente, escolha **1** no menu do terminal e o segundo botão do estúdio. Selecione a pasta que contém project.json e segments.json. O modo cache conserva quaisquer ajustes já embutidos na saída do sintetizador do Dub.
+3. Para testar uma interpretação nova, escolha **2 no terminal**. Isso instala Chatterbox Multilingual, PyTorch e os pesos do modelo. Reserve vários GB livres e conexão na preparação inicial. Modelos, pacotes e temporários do instalador vão para a pasta extraída. Se a instalação do modelo falhar, o modo de áudio local continua independente do Chatterbox.
+4. Volte à opção **1 no terminal** e clique no quarto botão do estúdio. Deixe o limite de três falas ligado. Para comparar com a imagem, marque a opção de MP4 e selecione a mesma versão do vídeo. A primeira síntese pode demorar na CPU. O modo automático usa CUDA apenas se o PyTorch instalado a detectar.
+5. Abra resultados/<data_hora>/painel.html se o navegador não abrir. Ouça a tomada bruta, a ajustada e as alternativas. O botão “Só com avisos” mostra pendências. O arquivo comparar.mp4, quando solicitado, traz a voz em uma faixa e a primeira faixa de áudio do arquivo de entrada em outra. No VLC, alterne as faixas. Uma prévia limitada cobre até o fim do último trecho selecionado, contando desde o início do vídeo.
+
+Para ver o roteiro sem instalar nada, abra **exemplos/revisao/painel.html**. Essa versão é só texto.
+
+## Como ouvir o que mudou
+
+- Compare a mesma linha primeiro em “Tomada sem ajuste” e depois em “Dentro da janela”. Se a leitura já vem mecânica, troque o texto, a referência autorizada ou o estilo. Se piora só na segunda, confira velocidade, pausas e o isolamento da guia.
+- Comece em 00:05,16, 00:09,94 e 00:15,39. A terceira fala tem só 700 ms. Em 00:46,52 há uma janela de 7,20 s para pouco texto. Veja onde o narrador realmente faz pausas. Uma legenda pode cobrir silêncio.
+- Para avaliar expressividade, renderize uma vez com estilo natural e outra com o estilo do piloto. Use o mesmo personagem e a mesma frase. Compare a ênfase das palavras, as pausas e se parece que alguém está contando uma história. Uma boa duração por si só não aprova a fala.
+- O modo cache serve de controle. A voz original isolada guia a energia e as pausas. Não use música ou áudio misto como guia. Se o projeto tiver separated=true e voice_path dentro dele, a leitura da guia é automática. No CLI também é possível passar --guia.
+- Na prévia, uma pendência fica em silêncio. A tomada recusada continua disponível para ouvir no painel. Corrija uma cópia do JSON ou forneça outra gravação, e execute em uma pasta de saída nova. Para usar uma variante específica, copie o WAV para uma pasta vazia com o nome do ID, como L001.wav, e use --wavs com o roteiro.
+
+## Terminal
+
+No PowerShell, após preparar o ambiente com Abrir.cmd, entre na pasta extraída.
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+& $py -m unittest -v
+& $py dub.py "D:\Teste\cena.mp4" leitura --roteiro
+& $py dub.py "D:\Projetos\Dub01" cache01 --limite 3
+& $py dub.py exemplos\piloto.json piloto01 --neural --limite 3 --tomadas 2 --video "D:\Teste\borderlands_dub_v4.mp4"
+& $py dub.py exemplos\piloto.json piloto02 --neural --limite 3 --device cpu
+& $py dub.py leitura\roteiro.json teste01 --wavs gravacoes --guia voz_isolada.wav
+```
+
+Fora do Windows, use Python 3.11 em um venv, FFmpeg e NumPy. Instale requirements-neural.txt e rode `python dub.py --baixar-modelo` apenas se quiser o modo neural. Após a preparação, o adaptador solicita operação offline ao Hugging Face. Para a interface, use `python estudio.py` com Tk instalado. **Códigos de saída** — 0 para leitura ou montagem completa, 2 para montagem parcial, 1 para erro de execução. Erros de uso do argparse também retornam 2.
+
+## Direção de voz
+
+O roteiro é uma lista JSON. Os tempos são absolutos em segundos. MP4 com legenda de texto e SRT importam o primeiro fluxo de legendas, que deve estar em português. A importação marca todos como NARRADOR. Ajuste os IDs antes da síntese. Essa via não faz diarização. Um projeto Dub já traz os identificadores.
+
+```json
+[
+  {"segment_id":"L001","character_id":"ANA","start":0.5,"end":2.2,"target_text":"Espera... ouviu isso?","estilo":"tenso"},
+  {"segment_id":"L002","character_id":"RUI","start":2.4,"end":3.6,"target_text":"Corre!","estilo":"urgente"}
+]
+```
+
+Estilos disponíveis — auto, contido, natural, curioso, tenso e urgente. Os nomes são atalhos para graus de expressividade. O parâmetro exaggeration do Chatterbox regula intensidade e não garante uma emoção específica. Em auto, o motor considera a variação de energia da guia se disponível ou uma exclamação no texto. O idioma pt não garante sotaque brasileiro. Para maior consistência, use gravações próprias ou autorizadas, limpas, em PT-BR e sem fundo. Use uma referência estável por personagem. O padrão para um narrador é a voz incluída no modelo, sem copiar o ator do vídeo.
+
+Para vários papéis, crie vozes.json com caminhos relativos ao mapa. Exemplo:
+
+```json
+{"ANA":"vozes/ana.wav","RUI":"vozes/rui.wav"}
+```
+
+```powershell
+& $py dub.py cena.json prova --neural --vozes vozes.json --autorizo-vozes --guia original_limpo.wav
+```
+
+O sinalizador confirma que você pode usar as vozes. Não existe cadastro externo. O modelo recebe a mesma referência em todas as falas de cada ID. Mantenha as gravações e as saídas privadas. Identifique a voz sintética ao publicar.
+
+## O que o motor faz
+
+1. Lê segmentos planos e o WAV audio_cache/<audio_hash>.wav de projetos Dub. Ignora cache com pending_audio. Também aceita gravações ID.wav ou ID_t1.wav, ID_t2.wav etc. O modo neural gera de uma a três opções por fala com sementes diferentes.
+2. Detecta atividade por energia em quadros de 10 ms. Preserva uma margem e só reposiciona blocos quando a quantidade de blocos detectados coincide. A guia pode indicar um início posterior ao início da legenda. Pausas incompatíveis são sinalizadas.
+3. Mantém o ritmo se couber. Se necessário, tenta FFmpeg atempo até 1,08× a partir do original, confere a duração produzida e rejeita o excesso. A variação lenta de energia segue a guia até ±3 dB. Não corrige pitch artificialmente. A escolha automática favorece tempo e pausas, sem reconhecer se as palavras foram pronunciadas corretamente.
+4. Posiciona cada fala por amostra absoluta a 24 kHz mono. Não empurra as seguintes. A janela posterior em conflito vai para revisão. O WAV contém apenas voz. O MP4 opcional mantém uma trilha separada para comparar. Não inclui mixagem de fundo nem sincronização labial por imagem.
+
+**Limites.** O piloto não analisa lábios, não corrige uma marcação original errada e não garante equivalência emocional. Trechos curtos, respirações e áudio com ruído podem enganar a detecção de energia. Se faltar uma palavra, revise o corte ou a síntese. Canto e sobreposições não são resolvidos automaticamente. A trilha e a guia são carregadas em RAM. Priorize cenas curtas. O limite de 8% e os avisos de caracteres/s são escolhas experimentais.
+
+## Verificação e origem
+
+Em Linux, a suíte com 17 testes cobriu o encaixe, preservação aproximada de frequência, sobreposição, pausas, referências por personagem com sintetizador simulado, isolamento da origem e saídas. No vídeo de teste, a importação recuperou 19 legendas. Com sinais técnicos nas 19 janelas, a duração da imagem permaneceu em 98,110833 s. Os sinais não demonstram naturalidade. Não foi possível ouvir o modelo nesta máquina, validar a instalação no Windows ou testar a janela gráfica em execução.
+
+Na revisão de [Dub_Aud_Vid](https://github.com/LJCGJ/Dub_Aud_Vid), confira crates/dub-core/src/pipeline.rs nas linhas 776–803, 916–921 e 1133–1137, crates/dub-core/src/timing.rs nas linhas 27–78 e crates/dub-runtime/src/voices.rs nas linhas 14–15 e 311–313. A velocidade inicial pode depender da proporção de caracteres e depois há um ajuste de duração. São hipóteses de escuta. A arquitetura deste experimento usa Python para validar a proposta separadamente do núcleo Rust/C++. O motor opcional segue a [API do Chatterbox Multilingual](https://pypi.org/project/chatterbox-tts/0.1.7/). Pesos e ferramentas externas têm licenças próprias.
+
+# DubExpress
