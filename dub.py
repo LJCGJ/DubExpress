@@ -1,0 +1,279 @@
+"""DubExpress. CLI, importação e renderização. Nenhuma escrita no projeto de origem."""
+import argparse
+import json
+import re
+from pathlib import Path
+import sys
+
+import numpy as np
+from motor import ff, ler, salvar, recorte, posicionar, intensidade, SR, rms, blocos
+
+ESTILOS = {"contido": .36, "natural": .48, "curioso": .56, "tenso": .62, "urgente": .72}
+
+
+def json_ler(p):
+    return json.loads(p.read_text(encoding="utf-8-sig"))
+
+
+def json_gravar(p, obj):
+    p.write_text(json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+
+
+def segundos(t):
+    h, m, s = t.replace(",", ".").split(":")
+    return 3600*int(h) + 60*int(m) + float(s)
+
+
+def legendas(fonte):
+    if fonte.suffix.lower() == ".srt":
+        data = fonte.read_bytes()
+    else:
+        data = ff("-i", fonte, "-map", "0:s:0", "-f", "srt", "-")
+    s = data.decode("utf-8-sig").replace("\r", "")
+    linhas = []
+    for grupo in re.split(r"\n\s*\n", s.strip()):
+        campos = grupo.strip().splitlines()
+        if len(campos) < 3 or "-->" not in campos[1]:
+            raise ValueError("Legenda inválida ou ausente. Use SRT UTF-8.")
+        a, b = campos[1].split("-->")
+        texto = re.sub("<[^>]*>", "", " ".join(campos[2:])).strip()
+        linhas.append(dict(segment_id=f"L{len(linhas)+1:03}", start=segundos(a.strip()),
+                           end=segundos(b.split()[0]), character_id="NARRADOR",
+                           target_text=texto, estilo="auto"))
+    return linhas
+
+
+def importar(fonte):
+    fonte = fonte.resolve()
+    meta = {}
+    if fonte.is_dir():
+        meta = json_ler(fonte/"project.json")
+        linhas = json_ler(fonte/"segments.json")
+    elif fonte.suffix.lower() == ".json":
+        linhas = json_ler(fonte)
+    else:
+        linhas = legendas(fonte)
+    if not isinstance(linhas, list) or not linhas:
+        raise ValueError("Esperada uma lista de falas")
+    ids = set()
+    for k, l in enumerate(linhas, 1):
+        l.setdefault("segment_id", f"L{k:03}")
+        i = l["segment_id"]
+        if i in ids or not re.fullmatch(r"[\w-]+", i):
+            raise ValueError(f"ID inválido ou duplicado: {i}")
+        ids.add(i)
+        a, b = float(l["start"]), float(l["end"])
+        if not (0 <= a < b <= 4*3600 and .04 <= b-a <= 90):
+            raise ValueError(f"{i}: confira início e fim (limite de 90 s por fala e 4 h por sessão)")
+        l.update(start=a, end=b)
+        l.setdefault("estilo", "auto")
+    return meta, sorted(linhas, key=lambda l: l["start"])
+
+
+def referencias(linhas, arquivo, autorizei):
+    if not arquivo:
+        voces = {l.get("character_id") for l in linhas}
+        if len(voces) > 1 or None in voces or "" in voces:
+            raise ValueError("Atribua personagens e defina um mapa de vozes para cenas com vários papéis.")
+        return {}
+    if not autorizei:
+        raise ValueError("Use --autorizo-vozes apenas para vozes próprias ou autorizadas.")
+    mapa = json_ler(arquivo)
+    refs = {}
+    for l in linhas:
+        c = l.get("character_id")
+        if not c or not mapa.get(c):
+            raise ValueError(f"Falta uma referência para {c} em {arquivo}")
+        p = (arquivo.parent/mapa[c]).resolve()
+        if not p.is_file() or p.suffix.lower() != ".wav":
+            raise ValueError(f"Confira a referência WAV de {c}")
+        refs[c] = p
+    return refs
+
+
+def escolher(opcoes, n, guia):
+    resultados, falhas = [], []
+    for nome, audio in opcoes:
+        try:
+            x = recorte(audio)
+            y, info, alertas = posicionar(x, n, guia)
+            custo = len(alertas)*1000 + abs(info["folga_ms"]) + (info["taxa"]-1)*1300
+            resultados.append((custo, nome, x, y, info, alertas))
+        except ValueError as e:
+            falhas.append(str(e))
+    if not resultados:
+        raise ValueError(falhas[0] if falhas else "Nenhuma tomada. Forneça WAV ou ative a síntese.")
+    return min(resultados, key=lambda item: item[0])
+
+
+def executar(a):
+    fonte, pasta = a.fonte.resolve(), a.saida.resolve()
+    if fonte.is_dir() and pasta.is_relative_to(fonte):
+        raise ValueError("Escolha uma pasta de saída fora do projeto Dub.")
+    meta, linhas = importar(fonte)
+    if a.limite:
+        linhas = linhas[:a.limite]
+    if pasta.exists():
+        raise ValueError("Use uma pasta de saída nova para manter os testes anteriores.")
+    if (a.vozes or a.autorizo_vozes) and not a.neural:
+        raise ValueError("Referências de voz exigem o modo --neural.")
+    if a.neural and fonte.is_file() and fonte.suffix.lower() != ".json":
+        raise ValueError("Exporte com --roteiro e confira os personagens no JSON antes da síntese.")
+    if not a.roteiro and not a.neural and not a.wavs and not fonte.is_dir():
+        raise ValueError("Escolha --roteiro, --wavs ou use um roteiro JSON com --neural.")
+    refs = referencias(linhas, a.vozes, a.autorizo_vozes) if a.neural else {}
+    guia = a.guia
+    if not guia and meta.get("separated") and meta.get("voice_path"):
+        p = (fonte/meta["voice_path"]).resolve()
+        if p.is_relative_to(fonte) and p.is_file():
+            guia = p
+    original = ler(guia) if guia and not a.roteiro else None
+    if a.neural:
+        from neural import Neural
+        sintetizador = Neural(a.device)
+    pasta.mkdir(parents=True)
+    json_gravar(pasta/"roteiro.json", linhas)
+    total = max(round(l["end"]*SR) for l in linhas)
+    if original is not None and not a.limite:
+        total = max(total, len(original))
+    if not a.roteiro:
+        trilha = np.zeros(total, "f")
+        (pasta/"trechos").mkdir()
+    relatorio = []
+    fim_anterior = 0
+    quant = 0
+    for k, l in enumerate(linhas):
+        i = l["segment_id"]
+        ini, fim = (round(l[key]*SR) for key in ("start", "end"))
+        n = fim-ini
+        texto = (l.get("target_text") or "").strip()
+        estilo = l["estilo"]
+        r = dict(id=i, personagem=l.get("character_id"), inicio=l["start"], fim=l["end"],
+                 texto=texto, cps=round(len(texto)*SR/n, 1), estilo=estilo,
+                 estado="roteiro", avisos=[], audio=False)
+        relatorio.append(r)
+        avisos = r["avisos"]
+        colide = ini < fim_anterior
+        fim_anterior = max(fim_anterior, fim)
+        if r["cps"] > 17:
+            avisos.append("Texto denso. Teste uma versão curta.")
+        if r["cps"] < 6:
+            avisos.append("Pouco texto para o intervalo. Confira pausas.")
+        if l.get("speaker_status") in ("unknown", "uncertain") and not l.get("reviewed"):
+            avisos.append("Confirme o personagem")
+        if colide or l.get("overlapped"):
+            avisos.append("Sobreposição. Confira os personagens e tempos.")
+        if a.roteiro:
+            continue
+        print(f"[{k+1}/{len(linhas)}] {i}", flush=True)
+        try:
+            if colide:
+                raise ValueError("Janela sobreposta. Separe as pistas para preservar as duas falas.")
+            if l.get("kind") == "singing":
+                raise ValueError("Canto fora do escopo deste teste de diálogo.")
+            g = None
+            if original is not None:
+                if fim > len(original):
+                    avisos.append("Guia incompleto nesta janela")
+                elif not l.get("overlapped"):
+                    g = original[ini:fim]
+                    salvar(pasta/"trechos"/f"{i}_guia.wav", g)
+            if estilo == "auto":
+                ex = intensidade(g) if g is not None else (.64 if texto.endswith("!") else .50)
+            elif estilo in ESTILOS:
+                ex = ESTILOS[estilo]
+            else:
+                raise ValueError(f"Estilo não reconhecido: {estilo}")
+            r["expressao"] = ex
+            opcoes = []
+            if a.neural:
+                if not texto:
+                    raise ValueError("Texto PT-BR vazio")
+                for j in range(a.tomadas):
+                    nome = f"{i}_t{j+1}"
+                    intensidade_j = np.clip(ex + [0, -.07, .06][j], .30, .80)
+                    x = sintetizador.gerar(texto, refs.get(r["personagem"]), float(intensidade_j),
+                                           pasta/"trechos"/f"{nome}.wav", 101 + 3*k+j)
+                    opcoes.append((nome, x))
+                avisos.append("Confira pronúncia, palavras e interpretação")
+            else:
+                if a.wavs:
+                    arquivos = [a.wavs/f"{i}.wav", *sorted(a.wavs.glob(f"{i}_t*.wav"))]
+                elif fonte.is_dir() and not l.get("pending_audio"):
+                    h = l.get("audio_hash") or ""
+                    arquivos = [fonte/"audio_cache"/f"{h}.wav"] if re.fullmatch(r"[\w-]+", h) else []
+                else:
+                    arquivos = []
+                for p in arquivos:
+                    if p.is_file():
+                        opcoes.append((p.stem, ler(p)))
+            try:
+                _, nome, x, y, info, alertas = escolher(opcoes, n, g)
+            except ValueError:
+                if opcoes:
+                    salvar(pasta/"trechos"/f"{i}_antes.wav", opcoes[0][1])
+                raise
+            avisos.extend(alertas)
+            if g is not None:
+                bb = blocos(g, pausa=24)
+                if bb:
+                    r["guia_inicio_ms"] = round(bb[0][0]*1000/SR)
+                    r["guia_fim_ms"] = round(bb[-1][1]*1000/SR)
+            r.update(info, tomada=nome, bruto_ms=round(len(x)*1000/SR), audio=True)
+            salvar(pasta/"trechos"/f"{i}_antes.wav", x)
+            salvar(pasta/"trechos"/f"{i}_depois.wav", y)
+            trilha[ini:fim] = y
+            quant += 1
+            r["estado"] = "conferir" if avisos else "encaixada"
+        except (ValueError, RuntimeError, OSError) as err:
+            r["estado"] = "pendente"
+            avisos.append(str(err))
+    if quant:
+        pico = max(1., float(np.max(np.abs(trilha)))/.97)
+        trilha /= pico
+        salvar(pasta/"previa.wav", trilha)
+    json_gravar(pasta/"relatorio.json", relatorio)
+    if a.video and quant:
+        # Segunda faixa opcional do arquivo de entrada para comparação, sem misturar.
+        ff("-i", a.video.resolve(), "-i", pasta/"previa.wav",
+           "-map", "0:v:0", "-map", "1:a:0", "-map", "0:a:0?",
+           "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-filter:a:0", "apad",
+           "-shortest", "-disposition:a:0", "default", "-disposition:a:1", "0",
+           "-metadata:s:a:0", "title=DubExpress - previa de voz por IA",
+           "-metadata:s:a:1", "title=Audio de comparacao",
+           *([ "-t", f"{total/SR:.6f}" ] if a.limite else []), pasta/"comparar.mp4")
+    from painel import publicar
+    publicar(relatorio, pasta, quant)
+    print(f"{quant}/{len(linhas)} falas na prévia. Painel: {pasta/'painel.html'}")
+    return 0 if a.roteiro or quant == len(linhas) else 2
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("fonte", type=Path, help="Pasta Dub, roteiro JSON, SRT ou vídeo com legenda PT")
+    p.add_argument("saida", type=Path, help="Pasta nova")
+    modo = p.add_mutually_exclusive_group()
+    modo.add_argument("--neural", action="store_true", help="Síntese local com Chatterbox")
+    modo.add_argument("--roteiro", action="store_true", help="Só analisar texto e tempos")
+    modo.add_argument("--wavs", type=Path, help="Pasta com ID.wav ou ID_t1.wav, ID_t2.wav…")
+    p.add_argument("--limite", type=int, choices=range(1, 100001), metavar="N")
+    p.add_argument("--video", type=Path, help="MP4 com imagem de referência para a prévia")
+    p.add_argument("--guia", type=Path, help="Voz original isolada, sincronizada com o vídeo")
+    p.add_argument("--vozes", type=Path, help="Mapa de referências próprio ou autorizado")
+    p.add_argument("--autorizo-vozes", action="store_true")
+    p.add_argument("--tomadas", type=int, choices=[1, 2, 3], default=2)
+    p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
+    return p
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--baixar-modelo"]:
+            from neural import Neural
+            Neural("cpu", baixar=True)
+            print("Modelo preparado.")
+        else:
+            sys.exit(executar(parser().parse_args()))
+    except (ValueError, KeyError, RuntimeError, OSError, ImportError) as e:
+        sys.exit(f"DubExpress: {e}")
+

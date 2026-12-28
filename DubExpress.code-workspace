@@ -1,0 +1,12 @@
+{
+  "folders": [
+    {
+      "name": "DubExpress 0.1",
+      "path": "."
+    }
+  ],
+  "settings": {
+    "workbench.editor.enablePreview": false,
+    "files.autoSave": "off"
+  }
+}

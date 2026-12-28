@@ -1,0 +1,154 @@
+[
+  {
+    "segment_id": "L001",
+    "start": 5.16,
+    "end": 9.08,
+    "character_id": "NARRADOR",
+    "target_text": "É... o velho Marcus ainda tem histórias pra contar.",
+    "estilo": "natural"
+  },
+  {
+    "segment_id": "L002",
+    "start": 9.94,
+    "end": 14.5,
+    "character_id": "NARRADOR",
+    "target_text": "E é aqui que começa uma história nova.",
+    "estilo": "curioso"
+  },
+  {
+    "segment_id": "L003",
+    "start": 15.39,
+    "end": 16.09,
+    "character_id": "NARRADOR",
+    "target_text": "Uma faísca…",
+    "estilo": "tenso"
+  },
+  {
+    "segment_id": "L004",
+    "start": 16.82,
+    "end": 20.04,
+    "character_id": "NARRADOR",
+    "target_text": "capaz de incendiar galáxias inteiras.",
+    "estilo": "urgente"
+  },
+  {
+    "segment_id": "L005",
+    "start": 21.98,
+    "end": 24.62,
+    "character_id": "NARRADOR",
+    "target_text": "Foi aqui que tudo começou.",
+    "estilo": "contido"
+  },
+  {
+    "segment_id": "L006",
+    "start": 25.8,
+    "end": 29.04,
+    "character_id": "NARRADOR",
+    "target_text": "O planeta Kairos. Já ouviu falar?",
+    "estilo": "curioso"
+  },
+  {
+    "segment_id": "L007",
+    "start": 29.48,
+    "end": 31.82,
+    "character_id": "NARRADOR",
+    "target_text": "Claro que não. E tem um bom motivo.",
+    "estilo": "natural"
+  },
+  {
+    "segment_id": "L008",
+    "start": 32.24,
+    "end": 38.34,
+    "character_id": "NARRADOR",
+    "target_text": "Por milhares de anos, Kairos foi uma lenda. Um mundo escondido do resto do universo.",
+    "estilo": "contido"
+  },
+  {
+    "segment_id": "L009",
+    "start": 39.94,
+    "end": 45.54,
+    "character_id": "NARRADOR",
+    "target_text": "Quem chegava lá, chegava por acidente... ou por acaso.",
+    "estilo": "curioso"
+  },
+  {
+    "segment_id": "L010",
+    "start": 46.52,
+    "end": 53.72,
+    "character_id": "NARRADOR",
+    "target_text": "Bom... Kairos era uma prisão.",
+    "estilo": "contido"
+  },
+  {
+    "segment_id": "L011",
+    "start": 53.82,
+    "end": 59.12,
+    "character_id": "NARRADOR",
+    "target_text": "Quem mandava lá era um tirano que a tecnologia alienígena tornou imortal.",
+    "estilo": "tenso"
+  },
+  {
+    "segment_id": "L012",
+    "start": 59.12,
+    "end": 61.84,
+    "character_id": "NARRADOR",
+    "target_text": "Chamavam ele de Guardião do Tempo.",
+    "estilo": "contido"
+  },
+  {
+    "segment_id": "L013",
+    "start": 62.58,
+    "end": 66.3,
+    "character_id": "NARRADOR",
+    "target_text": "E a ordem dele era absoluta.",
+    "estilo": "tenso"
+  },
+  {
+    "segment_id": "L014",
+    "start": 67.26,
+    "end": 72.98,
+    "character_id": "NARRADOR",
+    "target_text": "Que segredo era esse, você me pergunta, pra manter um planeta inteiro acorrentado?",
+    "estilo": "curioso"
+  },
+  {
+    "segment_id": "L015",
+    "start": 74.42,
+    "end": 78.84,
+    "character_id": "NARRADOR",
+    "target_text": "Um cofre. Bem no coração do seu império.",
+    "estilo": "contido"
+  },
+  {
+    "segment_id": "L016",
+    "start": 79.0,
+    "end": 84.404,
+    "character_id": "NARRADOR",
+    "target_text": "Diziam que ali dentro havia tesouros que ninguém conseguia imaginar.",
+    "estilo": "curioso"
+  },
+  {
+    "segment_id": "L017",
+    "start": 84.404,
+    "end": 88.22,
+    "character_id": "NARRADOR",
+    "target_text": "Talvez até a fonte da sua imortalidade.",
+    "estilo": "tenso"
+  },
+  {
+    "segment_id": "L018",
+    "start": 89.81,
+    "end": 94.74000000000001,
+    "character_id": "NARRADOR",
+    "target_text": "Mas onde é que você vai encontrar dois",
+    "estilo": "curioso"
+  },
+  {
+    "segment_id": "L019",
+    "start": 96.3,
+    "end": 97.97999999999999,
+    "character_id": "NARRADOR",
+    "target_text": "guerreiros tão temidos?",
+    "estilo": "urgente"
+  }
+]
