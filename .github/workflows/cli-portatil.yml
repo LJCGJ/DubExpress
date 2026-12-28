@@ -18,6 +18,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verificar pacote e CLI com um vídeo de teste sem fala
+      - name: Verificar pacote e CLI com vídeo sintético
         shell: powershell
-        run: .\testes\cli-portatil.ps1
+        env:
+          COMPLETO: ${{ contains(github.event.head_commit.message, '[teste-e2e]') }}
+        run: |
+          if ($env:COMPLETO -eq 'true') {
+            .\testes\cli-portatil.ps1 -Completo
+          } else {
+            .\testes\cli-portatil.ps1
+          }

@@ -1,4 +1,5 @@
 # Teste no Windows PowerShell 5.1. Usa uma pasta vazia, sem midia do usuario.
+param([switch]$Completo)
 $ErrorActionPreference = 'Stop'
 $destino = Join-Path ([IO.Path]::GetTempPath()) ("Dub teste " + [guid]::NewGuid().ToString('N'))
 $original = Join-Path (Split-Path $PSScriptRoot -Parent) 'Dublar.ps1'
@@ -50,12 +51,49 @@ try {
         throw 'Dublou sem modelos em uma pasta limpa.'
     } catch {
         if ($_.Exception.Message -notlike "O Dub encerrou com codigo * em 'video'*") { throw }
-        if ($_.Exception.Message -like 'O Dub encerrou com codigo 2 em*') { throw 'Argumentos da CLI recusados.' }
+        if ($_.Exception.Message -notlike 'O Dub encerrou com codigo 1 em*') { throw 'Argumentos da CLI recusados.' }
     }
     Testar-Ambiente
     $trechos = @(Get-ChildItem -LiteralPath (Join-Path $destino 'resultados') -Filter 'trecho.mp4' -Recurse)
     if ($trechos.Count -ne 1 -or $trechos[0].Length -eq 0) { throw 'O trecho de teste nao foi gerado.' }
+    # Confere a duracao com o FFprobe. O erro esperado por falta de modelos
+    # nao deve ser o ultimo codigo nativo entregue ao executor do CI.
+    $probe = Join-Path $pacote 'ffprobe.exe'
+    $duracao = & $probe -v error -show_entries format=duration -of csv=p=0 $trechos[0].FullName
+    if ($LASTEXITCODE -ne 0 -or [math]::Abs([double]$duracao - 1.0) -gt 0.1) {
+        throw "Duracao inesperada no corte: $duracao"
+    }
     Write-Host 'OK: pacote, ambiente, opcoes, corte e modo offline.'
+
+    if ($Completo) {
+        # Fixture sintetica do Windows. Sem videos, segredos ou vozes do usuario.
+        Add-Type -AssemblyName System.Speech
+        $fala = Join-Path $destino 'fala.wav'
+        $narrador = New-Object System.Speech.Synthesis.SpeechSynthesizer
+        try {
+            $narrador.SetOutputToWaveFile($fala)
+            $narrador.Speak('The door is open. We should leave this place before the storm arrives.')
+        } finally {
+            $narrador.Dispose()
+        }
+        $cena = Join-Path $destino 'cena em ingles.mp4'
+        & (Join-Path $pacote 'ffmpeg.exe') -v error -f lavfi -i 'color=c=blue:s=320x240:d=9' -i $fala -af 'adelay=500:all=1,apad' -t 9 -c:v libx264 -c:a aac $cena
+        if ($LASTEXITCODE -ne 0) { throw 'Erro ao criar a cena sintetica.' }
+        & $scriptCli -Preparar -Qualidade medio
+        & $scriptCli -Video $cena -Qualidade medio -Offline
+        Testar-Ambiente
+        $saidas = @(Get-ChildItem -LiteralPath (Join-Path $destino 'resultados') -Filter 'dublado.pt-BR.mp4' -Recurse)
+        if ($saidas.Count -ne 1) { throw 'Falta o MP4 final.' }
+        $mapa = & $probe -v error -show_entries stream=codec_type -of csv=p=0 $saidas[0].FullName
+        if ($LASTEXITCODE -ne 0 -or @($mapa | Where-Object { $_ -match '^audio' }).Count -lt 2) {
+            throw 'Esperava a dublagem e o original em faixas separadas.'
+        }
+        $json = Join-Path $saidas[0].DirectoryName 'projeto\segments.json'
+        $linhas = Get-Content -Raw -Encoding UTF8 -LiteralPath $json | ConvertFrom-Json
+        $traduzidas = @($linhas | Where-Object { $_.target_text -and $_.source_text -ne $_.target_text -and $_.dub_end })
+        if (-not $traduzidas.Count) { throw 'Nenhuma fala traduzida e posicionada.' }
+        Write-Host "OK: MP4 com duas faixas de audio e $($traduzidas.Count) fala(s) traduzida(s)."
+    }
 } finally {
     if (Test-Path -LiteralPath $destino) { Remove-Item -LiteralPath $destino -Recurse -Force }
 }
