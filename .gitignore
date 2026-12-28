@@ -22,3 +22,12 @@ __pycache__/
 audio_cache/
 *.wav
 *.mp4
+
+# Modo portatil e videos locais
+/.dub-portatil/
+/entrada/
+*.mkv
+*.mov
+*.m4v
+*.webm
+*.avi

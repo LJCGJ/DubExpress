@@ -1,0 +1,23 @@
+name: CLI portátil no Windows
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dublar.ps1
+      - testes/cli-portatil.ps1
+      - .github/workflows/cli-portatil.yml
+
+permissions:
+  contents: read
+
+jobs:
+  verificar:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verificar pacote e CLI com um vídeo de teste sem fala
+        shell: powershell
+        run: .\testes\cli-portatil.ps1

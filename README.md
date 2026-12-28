@@ -1,8 +1,40 @@
 # DubExpress 0.1 • laboratório local de dublagem
 
+## Dublar um vídeo pelo PowerShell sem instalador
+
+No Windows 10/11 x64 com suporte a AVX2, abra o terminal do VS Code na pasta do projeto. Use uma sessão autorizada para scripts e aplicativos portáteis. Não execute Abrir.cmd neste modo. A entrada é um vídeo local em inglês com áudio. Substitua o caminho do exemplo pelo seu.
+
+~~~powershell
+.\Dublar.ps1 -Video "D:\Videos\minha cena.mp4" -TesteSegundos 30
+~~~
+
+Para o vídeo inteiro, remova o limite de tempo. Se o teste já baixou os modelos, pode usar o modo offline.
+
+~~~powershell
+.\Dublar.ps1 -Video "D:\Videos\minha cena.mp4" -Offline
+~~~
+
+O script usa a [CLI portátil do Dub_Aud_Vid 0.6.3](https://github.com/LJCGJ/Dub_Aud_Vid/releases/tag/v0.6.3). O pacote de 134 MB inclui FFmpeg e FFprobe. Antes de extrair, o script confere o SHA-256 publicado. Depois, a CLI baixa os modelos necessários do GitHub e do Hugging Face. O nível médio usa aproximadamente 1,2 GB de modelos. Reserve espaço adicional para os arquivos intermediários e o MP4. Com vídeos longos, prefira manter o repositório em uma unidade com espaço livre.
+
+A CLI usa a CPU para transcrever o inglês, traduzir, atribuir vozes e montar o MP4 com o áudio dublado, o original em outra faixa e as legendas. O vídeo permanece local. O modo automático usa as vozes nativas do Dub, incluindo Piper e Kokoro. O limite de aceleração do encaixe é de 1,08×. Falas grandes ainda podem ultrapassar a janela. O fluxo não usa a seleção de tomadas de dub.py nem o Chatterbox experimental.
+
+- **Resultado** — cada execução usa uma subpasta nova em resultados. Procure dublado.pt-BR.mp4, a pasta projeto e, quando disponível, sincronia.html. O arquivo de entrada fica intacto.
+- **Armazenamento** — .dub-portatil guarda ferramentas, temporários, índice de projetos e modelos. Essa pasta, entrada e resultados são ignoradas pelo Git. Confira o tamanho do disco antes de processar um vídeo longo.
+- **Diagnóstico** — rode o primeiro comando abaixo para preparar só as ferramentas e conferir o hardware. O segundo prepara também os modelos, sem precisar de vídeo.
+- **Permissões** — se a empresa bloquear scripts, executáveis ou downloads, consulte a TI. O script não altera a política de execução nem exige elevação.
+
+~~~powershell
+.\Dublar.ps1 -Diagnostico
+.\Dublar.ps1 -Preparar -Qualidade medio
+~~~
+
+O padrão é -Qualidade medio para separar a voz original do fundo. Use minimo para consumir menos memória com o áudio original atenuado, ou alto para aumentar a precisão da transcrição. Ao trocar o nível, faça a primeira execução com internet. A opção -Voz auto mantém o elenco. Para narrador único, experimente -Voz pm_alex, -Voz pm_santa ou -Voz pf_dora. Para a melhor compatibilidade com MP4, prefira entradas H.264 com AAC.
+
+## Laboratório experimental com Python
+
 O experimento começa com uma tradução pronta. Compare a voz bruta com a versão encaixada e veja o vídeo sem alterar o projeto Dub. O primeiro teste recomendado usa as três primeiras falas de uma adaptação das legendas do seu vídeo de Borderlands. O roteiro de 19 falas é uma hipótese de direção em PT-BR. Confira o sentido no inglês original antes de publicar. O arquivo de vídeo e as vozes não estão incluídos.
 
-## Windows 11
+### Instalação opcional no Windows 11
 
 1. Extraia a pasta completa, de preferência para D:\DubExpress. Instale o [Python 3.11 x64](https://www.python.org/downloads/windows/) com Launcher e Tcl/Tk. Coloque o [ffmpeg.exe](https://ffmpeg.org/download.html) ao lado de Abrir.cmd ou use o FFmpeg já disponível no PATH.
 2. Abra **Abrir.cmd**. Ele cria um ambiente Python isolado e instala NumPy na primeira vez. Para examinar um cache existente, escolha **1** no menu do terminal e o segundo botão do estúdio. Selecione a pasta que contém project.json e segments.json. O modo cache conserva quaisquer ajustes já embutidos na saída do sintetizador do Dub.
