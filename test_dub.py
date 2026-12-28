@@ -134,6 +134,71 @@ class Testes(TestCase):
             self.assertEqual([c.args[1].name for c in chamadas], ["c1.wav"]*2 + ["c2.wav"]*2)
             self.assertGreater(chamadas[-1].args[2], chamadas[0].args[2])
 
+    def test_referencias_por_interpretacao(self):
+        mapa = self.p/"vozes.json"
+        for nome in ["ana", "ana_urgente", "bia"]:
+            m.salvar(self.p/f"{nome}.wav", sinal(1.5))
+        dub.json_gravar(mapa, {"c1":{"natural":"ana.wav","urgente":"ana_urgente.wav"},
+                               "c2":"bia.wav"})
+        self.linhas[0]["estilo"] = "urgente"
+        self.linhas.append(dict(segment_id="C", character_id="c1", start=4., end=5.,
+                                target_text="Tudo bem?", estilo="curioso"))
+        self.montar()
+        with patch("neural.Neural") as fake:
+            fake.return_value.gerar.return_value = sinal(.94)
+            self.assertEqual(self.rodar("--neural", "--vozes", str(mapa),
+                                        "--autorizo-vozes", "--tomadas", "1"), 0)
+        calls = fake.return_value.gerar.call_args_list
+        self.assertEqual([x.args[1].name for x in calls], ["ana_urgente.wav","bia.wav","ana.wav"])
+        rel = dub.json_ler(self.out/"relatorio.json")
+        self.assertEqual([x["referencia_estilo"] for x in rel], ["urgente","natural","natural"])
+
+    def test_auto_seleciona_so_estilos_configurados(self):
+        perfil = {"natural":"a", "curioso":"b", "urgente":"c", "tenso":"d", "contido":"e"}
+        for texto, valor, esperado in [("Oi?", .5, "b"),("Ei!", .54, "c"),
+                                       ("Oi.", .68, "d"),("Oi.", .38, "e"),("Oi.", .5, "a")]:
+            self.assertEqual(dub.referencia_da_fala(perfil, "auto", texto, valor)[0], esperado)
+        self.assertEqual(dub.referencia_da_fala(perfil, "natural", "Ei!", .72)[0], "a")
+
+    def test_perfil_invalido_antes_de_carregar_motor(self):
+        mapa = self.p/"mapa.json"
+        m.salvar(self.p/"a.wav", sinal(1.5))
+        for perfil in [{"urgente":"a.wav"}, {"natural":"a.wav","tenso":"sumiu.wav"},
+                       {"natural":"a.wav","errado":"a.wav"}, {"natural":42}]:
+            dub.json_gravar(mapa, {"c1":perfil, "c2":"a.wav"})
+            with self.assertRaises(ValueError):
+                dub.referencias(self.linhas, mapa, True)
+
+    def test_avisa_se_dois_personagens_usam_mesma_gravacao(self):
+        mapa = self.p/"mapa.json"
+        m.salvar(self.p/"a.wav", sinal(1.5))
+        dub.json_gravar(mapa, {"c1":"a.wav","c2":"./a.wav"})
+        with patch("neural.Neural") as fake:
+            fake.return_value.gerar.return_value = sinal(.95)
+            self.rodar("--neural", "--vozes", str(mapa), "--autorizo-vozes")
+        for fala in dub.json_ler(self.out/"relatorio.json"):
+            self.assertTrue(any("compartilhada" in a for a in fala["avisos"]))
+
+    def test_onnx_sem_referencia_nao_usa_voz_generica(self):
+        self.linhas = self.linhas[:1]
+        self.montar()
+        with self.assertRaisesRegex(ValueError, "referências"):
+            self.rodar("--neural", "--modelo-onnx", str(self.p))
+
+    def test_onnx_avanca_para_tomada_seguinte(self):
+        self.linhas = self.linhas[:1]
+        self.montar()
+        mapa = self.p/"mapa.json"
+        m.salvar(self.p/"fala.wav", sinal(1.5))
+        dub.json_gravar(mapa, {"c1":"fala.wav"})
+        with patch("neural_onnx.NeuralOnnx") as fake:
+            fake.return_value.gerar.side_effect = [ValueError("sem término"), sinal(.95)]
+            self.assertEqual(self.rodar("--neural", "--modelo-onnx", str(self.p),
+                                        "--vozes", str(mapa), "--autorizo-vozes"), 0)
+        item, = dub.json_ler(self.out/"relatorio.json")
+        self.assertEqual(item["tomada"], "A_t2")
+        self.assertTrue(any("sem término" in a for a in item["avisos"]))
+
     def test_protege_projeto(self):
         self.out = self.src/"nova"
         with self.assertRaises(ValueError):

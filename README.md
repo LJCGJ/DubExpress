@@ -91,7 +91,43 @@ Para vários papéis, crie vozes.json com caminhos relativos ao mapa. Exemplo:
 & $py dub.py cena.json prova --neural --vozes vozes.json --autorizo-vozes --guia original_limpo.wav
 ```
 
-O sinalizador confirma que você pode usar as vozes. Não existe cadastro externo. O modelo recebe a mesma referência em todas as falas de cada ID. Mantenha as gravações e as saídas privadas. Identifique a voz sintética ao publicar.
+O sinalizador confirma que você pode usar as vozes. Mantenha as gravações e as saídas privadas. Identifique a voz sintética ao publicar.
+
+### Uma voz por personagem, com referências de interpretação
+
+O modo neural de `dub.py` também aceita uma gravação natural e outras gravações **da mesma pessoa** por estilo. Os caminhos são relativos a `vozes.json`. O formato simples continua válido.
+
+~~~json
+{
+  "ANA": {
+    "natural": "vozes/ana-conversa.wav",
+    "contido": "vozes/ana-baixo.wav",
+    "urgente": "vozes/ana-alerta.wav"
+  },
+  "RUI": "vozes/rui.wav"
+}
+~~~
+
+Em cada fala do roteiro, use `character_id` para identificar quem fala e `estilo` para dirigir a interpretação. Com `auto`, uma exclamação sugere urgente e uma interrogação sugere curioso. Nos demais casos a intensidade pode sugerir tenso ou contido. Na falta do estilo solicitado, o programa usa a gravação natural do próprio personagem. O relatório registra `referencia_estilo` e avisa quando personagens compartilham o mesmo caminho de áudio. Ele não identifica se gravações diferentes pertencem à mesma pessoa.
+
+### Chatterbox Multilingual ONNX em CPU
+
+Opção experimental do modo neural em Python, independente do fluxo automático de `Dublar.ps1`. Use Python 3.12 com as dependências de `requirements-onnx.txt` em um ambiente separado e FFmpeg. Prepare referências WAV de 1 a 15 segundos com fala limpa de uma só pessoa, de preferência com várias palavras. O modelo não garante a identidade, o sotaque nem a emoção. Ouça as tomadas e confira também se alguma palavra foi omitida ou repetida.
+
+Baixe os pesos do [Chatterbox Multilingual ONNX](https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/tree/452d3f434aa592098f1eedac9099f33642ab2da5). Em `modelos/chatterbox/`, coloque `tokenizer.json` e a subpasta `onnx/` com os arquivos `.onnx` e `.onnx_data` de cada um destes quatro componentes.
+
+- `speech_encoder`
+- `embed_tokens`
+- `language_model_q4`
+- `conditional_decoder`
+
+Com o Python desse ambiente em `$py`, rode uma cena curta. A síntese funciona com os arquivos locais e pode demorar em CPU.
+
+~~~powershell
+& $py dub.py cena.json prova-onnx --neural --modelo-onnx modelos/chatterbox --device cpu --vozes vozes.json --autorizo-vozes --tomadas 2
+~~~
+
+A geração ONNX usa amostragem com semente por tomada. Quando uma tentativa não termina no limite de tokens, o programa descarta essa tentativa. Se todas falharem, a fala fica pendente. Confira o relatório e o painel antes de aprovar a cena.
 
 ## O que o motor faz
 

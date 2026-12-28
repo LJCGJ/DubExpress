@@ -79,16 +79,50 @@ def referencias(linhas, arquivo, autorizei):
     if not autorizei:
         raise ValueError("Use --autorizo-vozes apenas para vozes próprias ou autorizadas.")
     mapa = json_ler(arquivo)
+    if not isinstance(mapa, dict):
+        raise ValueError("O mapa de vozes deve ser um objeto JSON.")
     refs = {}
     for l in linhas:
         c = l.get("character_id")
         if not c or not mapa.get(c):
             raise ValueError(f"Falta uma referência para {c} em {arquivo}")
-        p = (arquivo.parent/mapa[c]).resolve()
-        if not p.is_file() or p.suffix.lower() != ".wav":
-            raise ValueError(f"Confira a referência WAV de {c}")
-        refs[c] = p
+        if c in refs:
+            continue
+        perfil = mapa[c]
+        if isinstance(perfil, str):
+            perfil = {"natural": perfil}
+        if not isinstance(perfil, dict) or "natural" not in perfil:
+            raise ValueError(f"Defina a referência natural de {c}")
+        refs[c] = {}
+        for estilo, nome in perfil.items():
+            if estilo not in ESTILOS or not isinstance(nome, str) or not nome.strip():
+                raise ValueError(f"Referência inválida para {c} ({estilo})")
+            p = (arquivo.parent/nome).resolve()
+            if not p.is_file() or p.suffix.lower() != ".wav":
+                raise ValueError(f"Confira a referência WAV de {c} ({estilo})")
+            refs[c][estilo] = p
     return refs
+
+
+def referencia_da_fala(perfil, estilo, texto, intensidade_guia):
+    """Nunca procura gravações em outro personagem."""
+    if not perfil:
+        return None, "incluída"
+    if estilo == "auto":
+        final = texto.rstrip()
+        if final.endswith("!"):
+            estilo = "urgente"
+        elif final.endswith("?"):
+            estilo = "curioso"
+        elif intensidade_guia >= .62:
+            estilo = "tenso"
+        elif intensidade_guia <= .4:
+            estilo = "contido"
+        else:
+            estilo = "natural"
+    if estilo not in perfil:
+        estilo = "natural"
+    return perfil[estilo], estilo
 
 
 def escolher(opcoes, n, guia):
@@ -128,7 +162,14 @@ def executar(a):
         if p.is_relative_to(fonte) and p.is_file():
             guia = p
     original = ler(guia) if guia and not a.roteiro else None
-    if a.neural:
+    if a.modelo_onnx:
+        if not a.neural or not refs:
+            raise ValueError("--modelo-onnx exige --neural e referências de voz.")
+        if a.device == "cuda":
+            raise ValueError("O adaptador ONNX usa CPU. Escolha --device cpu.")
+        from neural_onnx import NeuralOnnx
+        sintetizador = NeuralOnnx(a.modelo_onnx)
+    elif a.neural:
         from neural import Neural
         sintetizador = Neural(a.device)
     pasta.mkdir(parents=True)
@@ -190,14 +231,26 @@ def executar(a):
             if a.neural:
                 if not texto:
                     raise ValueError("Texto PT-BR vazio")
+                perfil = refs.get(r["personagem"])
+                ref, usado = referencia_da_fala(perfil, estilo, texto, ex)
+                r["referencia_estilo"] = usado
+                if ref and any(ref in outro.values() for c, outro in refs.items()
+                               if c != r["personagem"]):
+                    avisos.append("Gravação compartilhada por personagens diferentes. Confira o timbre.")
                 r["expressao_solicitada"] = ex
                 for j in range(a.tomadas):
                     nome = f"{i}_t{j+1}"
                     intensidade_j = round(float(np.clip(ex + [0, -.07, .06][j], .30, .80)), 2)
                     expressoes[nome] = intensidade_j
-                    x = sintetizador.gerar(texto, refs.get(r["personagem"]), intensidade_j,
-                                           pasta/"trechos"/f"{nome}.wav", 101 + 3*k+j)
+                    try:
+                        x = sintetizador.gerar(texto, ref, intensidade_j,
+                                               pasta/"trechos"/f"{nome}.wav", 101 + 3*k+j)
+                    except ValueError as err:
+                        avisos.append(f"{nome} recusada. {err}")
+                        continue
                     opcoes.append((nome, x))
+                if not opcoes:
+                    raise ValueError("Nenhuma tomada neural utilizável.")
                 avisos.append("Confira pronúncia, palavras e interpretação")
             else:
                 if a.wavs:
@@ -269,6 +322,7 @@ def parser():
     p.add_argument("--vozes", type=Path, help="Mapa de referências próprio ou autorizado")
     p.add_argument("--autorizo-vozes", action="store_true")
     p.add_argument("--tomadas", type=int, choices=[1, 2, 3], default=2)
+    p.add_argument("--modelo-onnx", type=Path, help="Pasta local do Chatterbox Multilingual ONNX (CPU)")
     p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     return p
 
