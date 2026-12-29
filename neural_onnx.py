@@ -58,6 +58,10 @@ class NeuralOnnx:
             mascara = np.ones((1, contexto + i), dtype=np.int64)
             logits, *novos = self.lm.run(None, {"inputs_embeds": x, "attention_mask": mascara, **cache})
             z = logits[0, -1].copy()
+            # Só valem os 6561 sons de fala e o fim (6562). O modelo às vezes sorteia
+            # um código de texto, que o decodificador não aceita e derrubava a execução.
+            z[6561] = -np.inf
+            z[6563:] = -np.inf
             z[tokens] = np.where(z[tokens] < 0, z[tokens] * 1.2, z[tokens] / 1.2)
             indices = np.argsort(-z)[:100]
             pesos = np.exp((z[indices] - z[indices[0]]) / .68)

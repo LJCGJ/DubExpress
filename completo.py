@@ -26,8 +26,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from dub import executar, json_gravar, json_ler
-from motor import LIMITE, SR, blocos, ff, ler, rms, salvar
+from dub import ESTILOS, executar, json_gravar, json_ler
+from motor import LIMITE, SR, blocos, envelope, ff, intensidade, ler, rms, salvar
 
 REVISAO = "452d3f434aa592098f1eedac9099f33642ab2da5"
 ORIGEM = f"https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/{REVISAO}/"
@@ -242,6 +242,77 @@ def montar_referencias(linhas, pasta):
     return mapa, avisos
 
 
+def _nivel(x):
+    r = envelope(x)
+    forte = r[r > max(.001, r.max(initial=0) * .15)]
+    return 20 * np.log10(max(float(np.median(forte)), 1e-5)) if len(forte) >= 10 else None
+
+
+def referencias_originais(falas, nomes, original, pasta, reserva):
+    """Biblioteca de vozes por personagem e por emoção, tirada da fala original do vídeo.
+
+    Como na V4: a voz clonada é a do próprio personagem, com uma gravação para a
+    conversa normal, uma para as falas intensas e uma para as contidas. Só entram
+    falas limpas: sem sobreposição, com o personagem confirmado e sem outra fala
+    na mesma janela. Quem não tem 1,2 s assim fica com a voz do Dub (`reserva`).
+    """
+    pasta.mkdir(parents=True, exist_ok=True)
+    limpas = {}
+    ordenadas = sorted(falas, key=lambda f: f["start"])
+    for k, f in enumerate(ordenadas):
+        c = nomes.get(f.get("character_id"), f.get("character_id"))
+        if not c or f.get("overlapped") or f.get("kind") == "singing":
+            continue
+        if f.get("speaker_status") in ("unknown", "uncertain") and not f.get("reviewed"):
+            continue
+        antes = ordenadas[k-1]["end"] if k else 0
+        depois = ordenadas[k+1]["start"] if k + 1 < len(ordenadas) else f["end"]
+        if antes > f["start"] or depois < f["end"]:
+            continue
+        x = original[round(f["start"] * SR):round(f["end"] * SR)]
+        b = blocos(x, margem=3) if len(x) else []
+        if not b:
+            continue
+        x = x[b[0][0]:b[-1][1]]
+        nivel = _nivel(x)
+        if len(x) >= .7 * SR and nivel is not None:
+            limpas.setdefault(c, []).append((x, nivel, intensidade(x)))
+
+    def gravar(trechos, destino, minimo):
+        partes, total = [], 0
+        for x in sorted(trechos, key=len, reverse=True):
+            partes += [x * (.5 / max(.001, float(np.max(np.abs(x))))), np.zeros(round(.18 * SR), "f")]
+            total += len(x)
+            if total >= REFERENCIA[1] * SR:
+                break
+        if total < minimo * SR:
+            return False
+        salvar(destino, np.concatenate(partes)[:round(14 * SR)])
+        return True
+
+    mapa, avisos = {}, []
+    for c in sorted({nomes.get(f.get("character_id"), f.get("character_id")) for f in falas} - {None}):
+        itens = limpas.get(c, [])
+        centro = float(np.median([n for _, n, _ in itens])) if itens else 0
+        intensa = [x for x, n, e in itens if n >= centro + 4 or e >= ESTILOS["tenso"]]
+        contida = [x for x, n, e in itens if n <= centro - 4 and e < ESTILOS["tenso"]]
+        normal = [x for x, n, e in itens if abs(n - centro) < 4 and e < ESTILOS["tenso"]]
+        perfil = {}
+        if gravar(normal, pasta / f"{c}.natural.wav", 3) or gravar([x for x, _, _ in itens], pasta / f"{c}.natural.wav", REFERENCIA[0]):
+            perfil["natural"] = f"vozes/{c}.natural.wav"
+        else:
+            if c in reserva:
+                mapa[c] = reserva[c]
+                avisos.append(f"{c} tem pouca fala limpa no original: usa a voz do Dub.")
+            continue
+        if gravar(intensa, pasta / f"{c}.intensa.wav", 2.5):
+            perfil["tenso"] = perfil["urgente"] = f"vozes/{c}.intensa.wav"
+        if gravar(contida, pasta / f"{c}.contida.wav", 2.5):
+            perfil["contido"] = f"vozes/{c}.contida.wav"
+        mapa[c] = perfil
+    return mapa, avisos
+
+
 def legenda(linhas, relatorio, destino):
     def marca(t):
         ms = round(max(0., t) * 1000)
@@ -362,6 +433,11 @@ def rodar(a):
         # A voz de cada personagem sai de todas as falas dele, não só do trecho pedido.
         todas = montar_roteiro(projeto, falas, nomes)
         mapa, avisos_voz = montar_referencias(todas, preparo / "vozes")
+        if not a.vozes_do_dub:
+            # Padrão, como na V4: a voz clonada é a do próprio personagem no vídeo.
+            original = np.frombuffer(ff("-i", guia, "-ar", SR, "-ac", 1, "-f", "f32le", "-"), "<f4")
+            mapa, extras = referencias_originais(falas, nomes, original, preparo / "vozes", mapa)
+            avisos_voz = extras
         presentes = {l["character_id"] for l in linhas}
         mapa = {c: v for c, v in mapa.items() if c in presentes}
         avisos_voz = [a for a in avisos_voz if a.split(" ", 1)[0] in presentes]
@@ -422,6 +498,8 @@ def parser():
     p.add_argument("--vozes", type=Path, help="vozes.json com gravações suas ou autorizadas, no lugar das vozes do Dub")
     p.add_argument("--reconhecedor", type=Path, help="Pasta do reconhecedor (padrão: whisper-small ao lado do modelo de voz)")
     p.add_argument("--sem-conferencia", action="store_true", help="Não conferir as palavras de cada tomada")
+    p.add_argument("--vozes-do-dub", action="store_true",
+                   help="Usar as vozes sintéticas do Dub em vez de clonar as vozes do vídeo")
     p.add_argument("--sem-timbre", action="store_true",
                    help="Não aproximar o tom e a cor da voz dos da fala original")
     p.add_argument("--de", type=float, metavar="S", help="Só as falas a partir deste segundo")

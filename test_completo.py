@@ -145,7 +145,10 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((resumo["falas"], resumo["dubladas"], resumo["interpretadas"]), (3, 3, 3))
         self.assertEqual(resumo["entonacao_guiada"], 3)
         self.assertTrue(all(c["estilo"] for c in self.chamadas))
-        self.assertEqual({c["ref"] for c in self.chamadas}, {"Lucia.wav"})
+        # Lucia tem 2 s de fala limpa no original: a voz dela vem do vídeo.
+        # Seu Zé tem 1 s: fica com a voz do Dub.
+        self.assertEqual({c["ref"] for c in self.chamadas}, {"Lucia.natural.wav", "Lucia.wav"})
+        self.assertIn("usa a voz do Dub", tela)
         # A mixagem tem a duração do fundo e contém voz e fundo.
         mix = motor.ler(saida / "dublagem.wav")
         self.assertAlmostEqual(len(mix) / motor.SR, 8.0, delta=.05)
@@ -250,6 +253,31 @@ class ProjetoFalso(unittest.TestCase):
         codigo, saida, _ = self.rodar("--tomadas", 1, "--vozes", self.raiz / "vozes.json")
         self.assertEqual(codigo, 0)
         self.assertEqual({c["ref"] for c in self.chamadas}, {"minha.wav"})
+
+    def test_vozes_do_dub_continuam_disponiveis(self):
+        codigo, _, _ = self.rodar("--tomadas", 1, "--vozes-do-dub")
+        self.assertEqual(codigo, 0)
+        self.assertEqual({c["ref"] for c in self.chamadas}, {"Lucia.wav"})
+
+    def test_biblioteca_separa_a_voz_normal_da_intensa_e_ignora_fala_suja(self):
+        # Quatro falas normais, duas bem mais altas, uma sobreposta e uma de outro personagem.
+        partes, falas, t = [], [], 0.
+        for n, (nivel, extra) in enumerate([(.1, {}), (.1, {}), (.4, {}), (.1, {}), (.4, {}), (.1, {}),
+                                            (.9, dict(overlapped=True)), (.1, dict(character_id="C2"))]):
+            partes += [silencio(300), som(1500, 200, nivel)]
+            falas.append(dict(dict(segment_id=f"S{n}", character_id="C1", start=t + .3, end=t + 1.8,
+                                   speaker_status="confirmed", kind="speech"), **extra))
+            t += 1.8
+        original = np.concatenate(partes)
+        mapa, avisos = completo.referencias_originais(
+            falas, {"C1": "Lucia", "C2": "Ze"}, original, self.raiz / "vozes", {"Ze": "vozes/Ze.wav"})
+        self.assertEqual(set(mapa["Lucia"]), {"natural", "tenso", "urgente"})
+        self.assertEqual(mapa["Lucia"]["tenso"], mapa["Lucia"]["urgente"])
+        # A intensa tem só as duas falas altas (3 s mais as pausas); a sobreposta ficou de fora.
+        self.assertLess(len(motor.ler(self.raiz / "vozes" / "Lucia.intensa.wav")), 3.6 * motor.SR)
+        self.assertGreater(len(motor.ler(self.raiz / "vozes" / "Lucia.natural.wav")), 6 * motor.SR)
+        self.assertEqual(mapa["Ze"], {"natural": "vozes/Ze.natural.wav"})
+        self.assertEqual(avisos, [])
 
     def test_ultimo_recurso_acelera_ate_o_teto_e_avisa(self):
         # 1,85 s para 1,6 s de janela: 1,16×. Passa de 1,08× e cabe no teto de 1,2×.

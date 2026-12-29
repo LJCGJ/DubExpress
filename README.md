@@ -53,13 +53,17 @@ O MP4 do Dub, com as vozes Kokoro e Piper, continua sendo gerado ao lado, para c
 | Dub | Transcrição, tradução, separação voz/fundo, quem fala em cada fala |
 | DubExpress | Várias tomadas por fala, escolha da que cabe, limite de 1,08×, painel de escuta |
 | Chatterbox ONNX | Voz com interpretação, em CPU |
-| Novo aqui | Referências de voz automáticas, conferência das palavras de cada tomada, uso do tempo livre, voz de reserva, mixagem com o fundo |
+| Novo aqui | Biblioteca de vozes por personagem e emoção montada sozinha, conferência das palavras de cada tomada, uso do tempo livre, voz de reserva, mixagem com o fundo |
 
-**Vozes sem copiar o ator.** A referência de cada personagem é montada com as falas que o próprio Dub sintetizou para ele (cerca de 8 s). O timbre é o das vozes do Dub. Quem tem menos de 1,2 s de fala usa a referência do personagem que mais falou, com aviso.
+**Vozes do próprio vídeo, como na V4.** Para cada personagem o programa monta sozinho uma biblioteca de referências com a fala original separada do fundo: uma gravação para a conversa normal e, quando há material, uma para as falas intensas e uma para as contidas. Só entram falas limpas, sem sobreposição, com o personagem confirmado. Cada fala usa a referência que combina com ela (`referencia_estilo` no relatório). Quem tem menos de 1,2 s de fala limpa fica com a voz sintética do Dub, com aviso.
 
-**As vozes seguem o método do DubExpress.** O modelo imita a referência em português do personagem, em várias tomadas, e depois `timbre.py` aproxima cada fala da original: uma equalização suave por personagem e o tom movido até 1,7 semitom na direção do ator (`semitons: "auto"` em cada fala do roteiro). Assim a pronúncia vem sempre de uma voz em português, em qualquer jogo, e o que vem do original é o tipo de voz e a intensidade. Desligue a aproximação com `--sem-timbre`.
+Isso clona a voz de quem fala no vídeo. Use em casa, com material seu ou autorizado; publicar a voz clonada de outra pessoa é responsabilidade de quem publica. A faixa do MP4 sai identificada como voz sintética (IA). Para não clonar, `--vozes-do-dub` usa as vozes sintéticas do Dub.
 
-**Suas gravações no lugar das vozes do Dub.** `--vozes vozes.json` usa gravações suas ou autorizadas, em PT-BR, como em `dub.py`. Os nomes são os `character_id` do roteiro gerado por `--revisar`.
+Como a referência está em outro idioma, parte da pronúncia dela passa para o português. É o preço da semelhança: a conferência de palavras descarta as tomadas que erram o texto, mas não tira o sotaque.
+
+**Depois da síntese, o ajuste de timbre.** O modelo gera várias tomadas de cada fala a partir da referência do personagem, e `timbre.py` aproxima a escolhida da fala original: uma equalização suave por personagem e o tom movido até 1,7 semitom na direção do ator (`semitons: "auto"` em cada fala do roteiro). Desligue com `--sem-timbre`.
+
+**Suas gravações no lugar das do vídeo.** `--vozes vozes.json` usa gravações suas ou autorizadas, em PT-BR, como em `dub.py`. Os nomes são os `character_id` do roteiro gerado por `--revisar`.
 
 **Entonação guiada, experimental.** Com `--entonacao`, a fala original de cada linha serve de exemplo para a primeira tomada. A melodia fica mais próxima do vídeo, mas o sotaque do idioma original pode passar para o português. Fica desligada por padrão.
 
@@ -91,7 +95,7 @@ Use `--de` e `--ate` (em segundos) para refazer só um trecho. `--tomadas 3` ger
 
 - A tradução automática erra registro, gênero e expressões. Revise o roteiro quando o resultado importar.
 - Quem fala vem do Dub. Uma fala atribuída ao personagem errado sai com a voz errada; corrija `character_id` no roteiro.
-- O sotaque depende da referência. As vozes do Dub são sintéticas; uma gravação limpa de um brasileiro, passada com `--vozes`, tende a soar mais natural.
+- O sotaque depende da referência. Com as vozes do vídeo, sobra um traço do idioma original. Uma gravação limpa de um brasileiro, passada com `--vozes`, não tem esse traço, mas também não se parece com o personagem.
 - A conferência das palavras é um filtro, não uma aprovação: o reconhecedor também erra, e frases de uma ou duas palavras passam sem julgamento. Ouça no painel.
 - A legenda de tela dos jogos, que dá o texto e o personagem exatos, depende de uma versão do Dub ainda não publicada (branch `legenda-do-jogo` do Dub_Aud_Vid). Com o Dub 0.6.3 o fluxo funciona sem ela.
 - `Dublar.ps1 -Completo` não foi executado em Windows nesta entrega: só o fluxo em Python foi testado, em Linux.
