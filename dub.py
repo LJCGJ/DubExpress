@@ -70,6 +70,41 @@ def importar(fonte):
     return meta, sorted(linhas, key=lambda l: l["start"])
 
 
+def agrupar_continuacoes(linhas):
+    """Uma fala marcada usa uma única tomada e a direção do primeiro segmento."""
+    grupos = []
+    for linha in linhas:
+        if "continuacao_de" not in linha:
+            grupos.append(linha.copy())
+            continue
+        anterior = grupos[-1] if grupos else None
+        if anterior is None or linha["continuacao_de"] != anterior["segment_id"]:
+            raise ValueError("A continuação deve apontar para o início da fala imediatamente anterior.")
+        if not linha.get("character_id") or linha["character_id"] != anterior.get("character_id"):
+            raise ValueError("A continuação precisa ser do mesmo personagem.")
+        if linha["start"] < anterior["end"] or any(
+                item.get("overlapped") or item.get("kind") == "singing"
+                for item in (linha, anterior)):
+            raise ValueError("Não agrupe canto ou falas sobrepostas.")
+        if linha["end"] - anterior["start"] > 90:
+            raise ValueError("A fala agrupada ultrapassa 90 segundos.")
+        textos = [(item.get("target_text") or "").strip() for item in (anterior, linha)]
+        if not all(textos):
+            raise ValueError("Preencha o texto de todos os trechos da fala.")
+        anterior["target_text"] = " ".join(textos)
+        anterior["end"] = linha["end"]
+        ids = anterior.get("segmentos_origem", [anterior["segment_id"]])
+        if not isinstance(ids, list):
+            raise ValueError("Lista de segmentos de origem inválida.")
+        anterior["segmentos_origem"] = [*ids, linha["segment_id"]]
+        if linha.get("speaker_status") in ("unknown", "uncertain") and not linha.get("reviewed"):
+            anterior.update(speaker_status="uncertain", reviewed=False)
+        # Uma tomada de apenas um pedaço não serve para a frase completa.
+        anterior.pop("audio_hash", None)
+        anterior["pending_audio"] = True
+    return grupos
+
+
 def referencias(linhas, arquivo, autorizei):
     if not arquivo:
         voces = {l.get("character_id") for l in linhas}
@@ -145,6 +180,10 @@ def executar(a):
     if fonte.is_dir() and pasta.is_relative_to(fonte):
         raise ValueError("Escolha uma pasta de saída fora do projeto Dub.")
     meta, linhas = importar(fonte)
+    if any("continuacao_de" in l for l in linhas):
+        if not (a.roteiro or a.neural or a.wavs):
+            raise ValueError("Continuação exige uma tomada inteira. Use --wavs ou --neural.")
+        linhas = agrupar_continuacoes(linhas)
     if a.limite:
         linhas = linhas[:a.limite]
     if pasta.exists():
@@ -200,6 +239,8 @@ def executar(a):
         r = dict(id=i, personagem=l.get("character_id"), inicio=l["start"], fim=l["end"],
                  texto=texto, cps=round(len(texto)*SR/n, 1), estilo=estilo,
                  estado="roteiro", avisos=[], audio=False)
+        if "segmentos_origem" in l:
+            r["segmentos_origem"] = l["segmentos_origem"]
         relatorio.append(r)
         avisos = r["avisos"]
         colide = ini < fim_anterior
@@ -283,6 +324,10 @@ def executar(a):
                 if bb:
                     r["guia_inicio_ms"] = round(bb[0][0]*1000/SR)
                     r["guia_fim_ms"] = round(bb[-1][1]*1000/SR)
+                    voz = blocos(y, pausa=24)
+                    if voz:
+                        r["desvio_inicio_ms"] = round((voz[0][0]-bb[0][0])*1000/SR)
+                        r["desvio_fim_ms"] = round((voz[-1][1]-bb[-1][1])*1000/SR)
             salvar(pasta/"trechos"/f"{i}_antes.wav", x)
             salvar(pasta/"trechos"/f"{i}_depois.wav", y)
             trilha[ini:fim] = y

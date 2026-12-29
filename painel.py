@@ -27,6 +27,9 @@ def publicar(linhas, pasta, quant):
         dados = f'{r["cps"]} caracteres/s &nbsp; · &nbsp; {escape(r["estilo"])}'
         if r["audio"]:
             dados += f' &nbsp; · &nbsp; {r["taxa"]:.3f}× &nbsp; · &nbsp; sobra de {r["folga_ms"]} ms &nbsp; · &nbsp; {r["blocos"]} bloco(s)'
+        if "desvio_inicio_ms" in r:
+            dados += (f' &nbsp; · &nbsp; diferença para a guia no início {r["desvio_inicio_ms"]:+d} ms'
+                      f' e no fim {r["desvio_fim_ms"]:+d} ms')
         if r["audio"] and "expressao_solicitada" in r:
             dados += (f' &nbsp; · &nbsp; tomada {escape(r["tomada"])}'
                       f' &nbsp; · &nbsp; intensidade aplicada {r["expressao"]:.2f}')

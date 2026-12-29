@@ -148,16 +148,22 @@ def posicionar(x, n, guia=None):
             avisos.append("Pausas diferentes. Confira ou divida a fala.")
         pares = [((0, len(x)), (a, b))]
     out = np.zeros(n, dtype="f")
-    usadas, fins = [], []
+    usadas, inicios, fins = [], [], []
     for (u, v), (i, j) in pares:
         ref = guia[i:j] if alvo else None
         y, taxa = encaixar(x[u:v], j-i, ref)
-        out[i:i+len(y)] = y
+        # Distribua uma pequena parte da sobra sem atrasar outras falas.
+        # A folga original continua sendo usada para comparar tomadas.
+        folga = j - i - len(y)
+        atraso = min(round(.06 * SR), round(.35 * folga)) if alvo else 0
+        inicio = i + atraso
+        out[inicio:inicio+len(y)] = y
+        inicios.append(inicio)
         usadas.append(taxa)
-        fins.append(i+len(y))
+        fins.append(inicio+len(y))
         if j-i-len(y) > max(.22*SR, .15*(j-i)):
             avisos.append("Termina cedo. Confira a intenção e as pausas.")
-    info = dict(taxa=round(max(usadas), 4), blocos=len(pares), inicio_ms=round(a*1000/SR),
-                folga_ms=round((b-fins[-1])*1000/SR), fim_ms=round(fins[-1]*1000/SR))
+    info = dict(taxa=round(max(usadas), 4), blocos=len(pares), inicio_ms=round(inicios[0]*1000/SR),
+                folga_ms=round(folga*1000/SR), fim_ms=round(fins[-1]*1000/SR))
     return out, info, list(dict.fromkeys(avisos))
 

@@ -129,6 +129,21 @@ Com o Python desse ambiente em `$py`, rode uma cena curta. A síntese funciona c
 
 A geração ONNX usa amostragem com semente por tomada. Quando uma tentativa não termina no limite de tokens, o programa descarta essa tentativa. Se todas falharem, a fala fica pendente. Confira o relatório e o painel antes de aprovar a cena.
 
+### Manter uma única tomada quando a legenda divide uma frase
+
+Em um roteiro JSON, marque cada continuação com o ID do primeiro segmento da frase. Use o mesmo personagem em todos os segmentos consecutivos. A primeira linha define o estilo e o ajuste de tom do conjunto.
+
+~~~json
+[
+  {"segment_id":"A","character_id":"RUI","start":0.4,"end":1.0,"target_text":"Espera...","estilo":"tenso"},
+  {"segment_id":"B","character_id":"RUI","start":1.2,"end":2.4,"target_text":"ouviu isso?","continuacao_de":"A"}
+]
+~~~
+
+Em `dub.py --neural`, cada opção cobre a frase inteira. Para `--wavs`, forneça a gravação completa como `A.wav` ou `A_t1.wav` numa pasta própria. O programa não usa B.wav. Confira o agrupamento com `--roteiro` antes de renderizar. O relatório lista os IDs em `segmentos_origem`. Não marque continuação se houver mudança de personagem, interrupção por outra voz ou sobreposição.
+
+Com uma guia vocal, o encaixe distribui parte do tempo livre antes da fala, com deslocamento de até 60 ms dentro da janela. O painel e o relatório mostram os desvios estimados no início e no fim em relação à guia, em milissegundos. Valores positivos indicam atraso. Essas medidas vêm do áudio e podem incluir respirações.
+
 ### Ajuste fino de timbre após a escolha das tomadas
 
 O parâmetro opcional `--ajustar-timbre` de `dub.py` usa uma guia de diálogos isolados e o campo `character_id` de cada fala para estimar uma equalização suave por personagem. Use um roteiro JSON revisado com IDs distintos. Um SRT importado como narrador único mistura os perfis. Gravações com música ou personagens trocados comprometem a comparação.

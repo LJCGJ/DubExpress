@@ -44,6 +44,40 @@ class RevisaoDubExpress(unittest.TestCase):
             dub.executar(args)
         return dub.json_ler(saida / "relatorio.json")
 
+    def test_continuacao_usa_tomada_inteira(self):
+        partes = [fala("A", 0, .6, "tenso"), fala("B", .8, 1.8, "urgente")]
+        partes[1]["continuacao_de"] = "A"
+        with patch("neural.Neural") as modelo:
+            gerar = modelo.return_value.gerar
+            gerar.return_value = som(1700)
+            item, = self.montar("continua", partes, "--neural", "--tomadas", "1")
+        gerar.assert_called_once()
+        self.assertEqual(gerar.call_args.args[0], "Você veio? Você veio?")
+        self.assertEqual(item["segmentos_origem"], ["A", "B"])
+        self.assertEqual(item["estilo"], "tenso")
+        self.assertEqual(item["fim"], 1.8)
+        self.assertTrue(item["audio"])
+
+    def test_recusa_continuacao_indevida(self):
+        for alteracao in ({"character_id":"OUTRO"}, {"start":.3}, {"overlapped":True},
+                          {"continuacao_de":"sem_id"}, {"kind":"singing"}):
+            partes = [fala("A", 0, .6), fala("B", .8, 1.8)]
+            partes[1]["continuacao_de"] = "A"
+            partes[1].update(alteracao)
+            with self.assertRaises(ValueError):
+                dub.agrupar_continuacoes(partes)
+
+    def test_desvios_na_guia(self):
+        motor.salvar(self.raiz/"A.wav", som(620))
+        guia = self.raiz/"guia.wav"
+        motor.salvar(guia, som(1000))
+        item, = self.montar("desvios", [fala("A", 0, 1)], "--wavs", self.raiz, "--guia", guia)
+        self.assertEqual(item["inicio_ms"], 60)
+        self.assertLessEqual(item["desvio_inicio_ms"], 60)
+        self.assertLess(item["desvio_fim_ms"], 0)
+        html = (self.raiz/"desvios"/"painel.html").read_text(encoding="utf-8")
+        self.assertIn("diferença para a guia", html)
+
     def test_guia_alinha_inicio(self):
         """Com guia, o sinal deve entrar perto de 450 ms, com margem de 30 ms."""
         guia = self.raiz / "guia.wav"
