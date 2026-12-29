@@ -80,6 +80,10 @@ class ProjetoFalso(unittest.TestCase):
                 pilha.enter_context(patch("completo.conferencia", return_value=self.raiz))
             tela = pilha.enter_context(contextlib.redirect_stdout(io.StringIO()))
             falso.return_value.gerar.side_effect = gerar
+            # Vetor de locutor simulado: a voz grave aponta para um lado, a aguda para o outro.
+            falso.return_value.identidade.side_effect = lambda x: (
+                np.array([.2, .98]) if np.argmax(np.abs(np.fft.rfft(x[:4800]))) * motor.SR / 4800 < 170
+                else np.array([.98, .2]))
             codigo = completo.rodar(a)
         return codigo, saida, tela.getvalue()
 
@@ -289,8 +293,9 @@ class ProjetoFalso(unittest.TestCase):
                                    speaker_status="confirmed", kind="speech"), **extra))
             t += 1.8
         original = np.concatenate(partes)
-        mapa, avisos = completo.referencias_originais(
+        mapa, avisos, recusadas = completo.referencias_originais(
             falas, {"C1": "Lucia", "C2": "Ze"}, original, self.raiz / "vozes", {"Ze": "vozes/Ze.wav"})
+        self.assertEqual(recusadas, set())
         self.assertEqual(set(mapa["Lucia"]), {"natural", "tenso", "urgente"})
         self.assertEqual(mapa["Lucia"]["tenso"], mapa["Lucia"]["urgente"])
         # A intensa tem só as duas falas altas (3 s mais as pausas); a sobreposta ficou de fora.
@@ -298,6 +303,35 @@ class ProjetoFalso(unittest.TestCase):
         self.assertGreater(len(motor.ler(self.raiz / "vozes" / "Lucia.natural.wav")), 6 * motor.SR)
         self.assertEqual(mapa["Ze"], {"natural": "vozes/Ze.natural.wav"})
         self.assertEqual(avisos, [])
+
+    def test_fala_com_a_voz_de_outra_pessoa_fica_fora_da_biblioteca(self):
+        # Seis falas do personagem; duas delas (S2 e S5) têm, na verdade, outra voz.
+        partes, falas = [], []
+        for n in range(8):
+            outra = n in (2, 5)
+            partes += [silencio(300), som(1500, 300 if outra or n >= 6 else 200)]
+            falas.append(dict(segment_id=f"S{n}", character_id="C2" if n >= 6 else "C1",
+                              start=n * 1.8 + .3, end=n * 1.8 + 1.8, speaker_status="confirmed", kind="speech"))
+        original = np.concatenate(partes)
+
+        def identidade(x):  # o vetor aponta para um lado ou outro conforme o tom do trecho
+            agudo = np.argmax(np.abs(np.fft.rfft(x[:4800]))) * motor.SR / 4800 > 250
+            return np.array([.2, .98]) if agudo else np.array([.98, .2])
+
+        mapa, _, recusadas = completo.referencias_originais(
+            falas, {"C1": "Lucia", "C2": "Ze"}, original, self.raiz / "vozes", {}, identidade)
+        self.assertEqual(recusadas, {"S2", "S5"})
+        # A referência da Lucia tem só as quatro falas dela: 6 s, mais as pausas.
+        self.assertLess(len(motor.ler(self.raiz / "vozes" / "Lucia.natural.wav")), 7 * motor.SR)
+
+    def test_fala_reprovada_nao_guia_a_interpretacao(self):
+        linhas = [dict(segment_id="A", character_id="X", start=0., end=2.),
+                  dict(segment_id="B", character_id="X", start=2., end=4., guia_de_voz=False),
+                  dict(segment_id="C", character_id="X", start=4., end=6.)]
+        original = np.concatenate([som(2000, 200), som(2000, 300), som(2000, 200)])
+        self.assertIsNone(dub.guia_de_entonacao(original, linhas, 1))
+        # A fala C usa a A como vizinha e pula a B.
+        self.assertEqual(len(dub.guia_de_entonacao(original, linhas, 2)), 4 * motor.SR)
 
     def test_ultimo_recurso_acelera_ate_o_teto_e_avisa(self):
         # 1,85 s para 1,6 s de janela: 1,16×. Passa de 1,08× e cabe no teto de 1,2×.

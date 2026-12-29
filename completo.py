@@ -282,13 +282,31 @@ def expressoes(falas, original):
     return saida
 
 
-def referencias_originais(falas, nomes, original, pasta, reserva):
+def _instavel(x):
+    try:
+        from timbre import instavel
+    except ImportError:
+        return 0.
+    return instavel(x)
+
+
+# Semelhança mínima com a voz do personagem, folga sobre os outros e limite de tom instável.
+PROPRIA, FOLGA_DE_VOZ, INSTAVEL, GUIA_INSTAVEL = .6, .05, .2, .3
+
+
+def referencias_originais(falas, nomes, original, pasta, reserva, identidade=None):
     """Biblioteca de vozes por personagem e por emoção, tirada da fala original do vídeo.
 
     Como na V4: a voz clonada é a do próprio personagem, com uma gravação para a
     conversa normal, uma para as falas intensas e uma para as contidas. Só entram
     falas limpas: sem sobreposição, com o personagem confirmado e sem outra fala
     na mesma janela. Quem não tem 1,2 s assim fica com a voz do Dub (`reserva`).
+
+    Com `identidade` (o vetor de locutor do modelo), cada fala é comparada com a
+    voz típica do personagem e dos outros. Sai da biblioteca a fala que parece de
+    outra pessoa, a que mistura duas vozes e a de tom instável: uma referência
+    com duas vozes faz o clone falar grosso e fino na mesma frase. Devolve também
+    os `segment_id` das falas que não servem de guia de interpretação.
     """
     pasta.mkdir(parents=True, exist_ok=True)
     limpas = {}
@@ -310,7 +328,37 @@ def referencias_originais(falas, nomes, original, pasta, reserva):
         x = x[b[0][0]:b[-1][1]]
         nivel = _nivel(x)
         if len(x) >= .7 * SR and nivel is not None:
-            limpas.setdefault(c, []).append((x, nivel, intensidade(x)))
+            limpas.setdefault(c, []).append((x, nivel, intensidade(x), f["segment_id"]))
+
+    recusadas = set()
+    if identidade is not None:
+        vetores = {c: [identidade(x) for x, *_ in itens] for c, itens in limpas.items()}
+        centro = {}
+        for c, vs in vetores.items():
+            m = np.array([v for v in vs if v is not None])
+            if not len(m):
+                continue
+            meio = m.mean(0)
+            for _ in range(2):  # tira do centro as falas mais distantes dele
+                perto = m @ meio / np.linalg.norm(meio)
+                meio = m[perto >= np.median(perto) - .1].mean(0)
+            centro[c] = meio / np.linalg.norm(meio)
+        for c, itens in list(limpas.items()):
+            boas = []
+            for item, v in zip(itens, vetores[c]):
+                if v is None or c not in centro:
+                    continue
+                propria = float(v @ centro[c])
+                alheia = max((float(v @ m) for o, m in centro.items() if o != c), default=0.)
+                oscila = _instavel(item[0])
+                if propria >= PROPRIA and propria - alheia >= FOLGA_DE_VOZ and oscila <= INSTAVEL:
+                    boas.append(item)
+                # Para guiar a interpretação basta não ser de outra pessoa nem ter duas vozes:
+                # um grito do próprio personagem parece menos com ele e ainda é o melhor guia.
+                if propria < alheia or oscila > GUIA_INSTAVEL:
+                    recusadas.add(item[3])
+            limpas[c] = boas
+    limpas = {c: [i[:3] for i in itens] for c, itens in limpas.items()}
 
     def gravar(trechos, destino, minimo):
         partes, total = [], 0
@@ -344,7 +392,7 @@ def referencias_originais(falas, nomes, original, pasta, reserva):
         if gravar(contida, pasta / f"{c}.contida.wav", 2.5):
             perfil["contido"] = f"vozes/{c}.contida.wav"
         mapa[c] = perfil
-    return mapa, avisos
+    return mapa, avisos, recusadas
 
 
 def legenda(linhas, relatorio, destino):
@@ -470,12 +518,19 @@ def rodar(a):
         if not a.vozes_do_dub:
             # Padrão, como na V4: a voz clonada é a do próprio personagem no vídeo.
             original = np.frombuffer(ff("-i", guia, "-ar", SR, "-ac", 1, "-f", "f32le", "-"), "<f4")
-            mapa, extras = referencias_originais(falas, nomes, original, preparo / "vozes", mapa)
+            if not modelo_pronto(a.modelo_onnx):
+                raise ValueError(f"Modelo de voz ausente em {a.modelo_onnx}. Rode: python completo.py --baixar-modelo")
+            import neural_onnx
+            mapa, extras, recusadas = referencias_originais(
+                falas, nomes, original, preparo / "vozes", mapa, neural_onnx.NeuralOnnx(a.modelo_onnx).identidade)
             avisos_voz = extras
             medida = expressoes(falas, original)
             for l in linhas:
                 # Com a voz clonada, a voz do Dub não entra de reserva: trocaria de voz no meio da cena.
                 l.pop("audio_reserva", None)
+                # Não guia a interpretação a fala que parece de outra pessoa ou mistura duas vozes.
+                if l["segment_id"] in recusadas:
+                    l["guia_de_voz"] = False
                 if l["segment_id"] in medida:
                     l["expressao"] = medida[l["segment_id"]]
         presentes = {l["character_id"] for l in linhas}

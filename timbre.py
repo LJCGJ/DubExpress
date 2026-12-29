@@ -15,6 +15,16 @@ def _tom(x):
     return float(np.median(f)) if len(f) >= 12 else None
 
 
+def instavel(x):
+    """Fração da fala com o tom a mais de 7 semitons da mediana.
+
+    Alta quando a gravação tem duas vozes ou a tomada pula de grave para agudo.
+    """
+    f = pm.Sound(np.asarray(x, "float64"), SR).to_pitch(.01, 70, 600).selected_array["frequency"]
+    f = f[f > 0]
+    return float(np.mean(np.abs(12 * np.log2(f / np.median(f))) > 7)) if len(f) >= 15 else 0.
+
+
 def _cores(x):
     # Espectro médio suavizado em escala logarítmica. Não tenta replicar
     # as harmônicas nem os fonemas do idioma original.

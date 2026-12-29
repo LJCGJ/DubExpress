@@ -208,6 +208,8 @@ def escolher_com_folga(opcoes, reserva, n, guia, teto):
 
 
 DUVIDA = "O reconhecedor ouviu outra coisa"
+# Acima disto, a tomada tem tom demais longe da mediana: soa grave e aguda na mesma fala.
+OSCILA = .25
 
 
 def escolher_pelas_palavras(opcoes, reserva, notas, julgavel, n, guia, teto, preferidas=()):
@@ -249,7 +251,8 @@ def guia_de_entonacao(original, linhas, k, minimo=3., maximo=12.):
     """
     def corte(l):
         a, b = round(l.get("guia_inicio", l["start"])*SR), round(l.get("guia_fim", l["end"])*SR)
-        return original[a:b] if b <= len(original) and not l.get("overlapped") else None
+        limpa = not l.get("overlapped") and l.get("guia_de_voz", True)
+        return original[a:b] if b <= len(original) and limpa else None
     atual = corte(linhas[k])
     if atual is None or not len(atual):
         return None
@@ -322,6 +325,10 @@ def executar(a):
             raise ValueError("--conferir exige --neural.")
         from conferir import Conferente
         conferente = Conferente(a.conferir)
+    try:
+        from timbre import instavel as medir_tom
+    except ImportError:
+        medir_tom = None
     pasta.mkdir(parents=True)
     json_gravar(pasta/"roteiro.json", linhas)
     total = max(round(l["end"]*SR) for l in linhas)
@@ -450,14 +457,26 @@ def executar(a):
                 for p in arquivos:
                     if p.is_file():
                         opcoes.append((p.stem, ler(p)))
+            oscilantes = set()
+            if a.neural and medir_tom:
+                oscilantes = {nome_ for nome_, x_ in opcoes if medir_tom(x_) > OSCILA}
             reserva = []
             if a.neural and l.get("audio_reserva"):
                 p = Path(l["audio_reserva"])
                 if p.is_file():
                     reserva = [("reserva", ler(p))]
             try:
-                (_, nome, x, y, info, alertas), extras = escolher_pelas_palavras(
-                    opcoes, reserva, notas, len(texto.split()) >= 3, n, g, a.aceleracao_maxima, guiadas)
+                argumentos = (reserva, notas, len(texto.split()) >= 3, n, g, a.aceleracao_maxima, guiadas)
+                # Tomada que pula de grave para agudo perde a vez para uma de tom firme.
+                firmes = [o for o in opcoes if o[0] not in oscilantes]
+                try:
+                    if not firmes or len(firmes) == len(opcoes):
+                        raise ValueError
+                    (_, nome, x, y, info, alertas), extras = escolher_pelas_palavras(firmes, *argumentos)
+                except ValueError:
+                    (_, nome, x, y, info, alertas), extras = escolher_pelas_palavras(opcoes, *argumentos)
+                    if nome in oscilantes:
+                        extras = extras + ["Tom instável nesta tomada. Ouça no painel."]
                 if nome in guiadas:
                     r["entonacao_guiada"] = True
                 if nome in notas:

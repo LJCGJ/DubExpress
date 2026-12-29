@@ -77,6 +77,18 @@ class NeuralOnnx:
             cache = dict(zip(cache, novos, strict=True))
         raise ValueError("A geração não terminou. Divida a fala ou troque a referência.")
 
+    def identidade(self, audio):
+        """Vetor de locutor de um trecho em memória, normalizado. Compara vozes entre falas."""
+        x = np.asarray(audio, "f")
+        pico = np.max(np.abs(x), initial=0)
+        if len(x) < .4 * SR or pico < .001:
+            return None
+        if len(x) < SR:
+            x = np.tile(x, int(np.ceil(SR / len(x))) + 1)
+        x = x[:15 * SR - 1]
+        v = self.encoder.run(None, {"audio_values": (x * (.75 / pico))[None].astype("f")})[2].reshape(-1)
+        return v / max(float(np.linalg.norm(v)), 1e-9)
+
     def _entonacao(self, audio):
         """Condição de fala tirada de um áudio em memória. Só orienta o ritmo e a melodia."""
         x = np.asarray(audio, "f")
