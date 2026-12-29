@@ -162,6 +162,14 @@ def executar(a):
         if p.is_relative_to(fonte) and p.is_file():
             guia = p
     original = ler(guia) if guia and not a.roteiro else None
+    if a.ajustar_timbre:
+        if original is None:
+            raise ValueError("--ajustar-timbre exige uma guia de voz isolada.")
+        for linha in linhas:
+            valor = linha.get("semitons", 0)
+            if valor != "auto" and (type(valor) not in (int, float) or not -2 <= valor <= 2):
+                raise ValueError(f"{linha['segment_id']} tem semitons inválidos. Use -2 a 2 ou auto.")
+        from timbre import ajustar, perfis
     if a.modelo_onnx:
         if not a.neural or not refs:
             raise ValueError("--modelo-onnx exige --neural e referências de voz.")
@@ -288,6 +296,25 @@ def executar(a):
         except (ValueError, RuntimeError, OSError) as err:
             r["estado"] = "pendente"
             avisos.append(str(err))
+    if quant and a.ajustar_timbre:
+        filtros, elegiveis = perfis(linhas, relatorio, trilha, original)
+        for l, r in zip(linhas, relatorio):
+            if not r["audio"]:
+                continue
+            ini, fim = (round(l[k]*SR) for k in ("start", "end"))
+            filtro = filtros.get(r["personagem"])
+            if filtro is None or r["id"] not in elegiveis:
+                r["avisos"].append("Timbre mantido. Confira a guia e o personagem.")
+                r["estado"] = "conferir"
+                continue
+            y, dados = ajustar(trilha[ini:fim], original[ini:fim], filtro, l.get("semitons", 0))
+            r["timbre"] = dados
+            if not dados["aplicado"]:
+                r["avisos"].append(dados["motivo"])
+                r["estado"] = "conferir"
+                continue
+            trilha[ini:fim] = y
+            salvar(pasta/"trechos"/f"{r['id']}_depois.wav", y)
     if quant:
         pico = max(1., float(np.max(np.abs(trilha)))/.97)
         trilha /= pico
@@ -322,6 +349,8 @@ def parser():
     p.add_argument("--vozes", type=Path, help="Mapa de referências próprio ou autorizado")
     p.add_argument("--autorizo-vozes", action="store_true")
     p.add_argument("--tomadas", type=int, choices=[1, 2, 3], default=2)
+    p.add_argument("--ajustar-timbre", action="store_true",
+                   help="Equalização por personagem usando a guia de voz isolada")
     p.add_argument("--modelo-onnx", type=Path, help="Pasta local do Chatterbox Multilingual ONNX (CPU)")
     p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     return p

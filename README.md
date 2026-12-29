@@ -129,6 +129,20 @@ Com o Python desse ambiente em `$py`, rode uma cena curta. A síntese funciona c
 
 A geração ONNX usa amostragem com semente por tomada. Quando uma tentativa não termina no limite de tokens, o programa descarta essa tentativa. Se todas falharem, a fala fica pendente. Confira o relatório e o painel antes de aprovar a cena.
 
+### Ajuste fino de timbre após a escolha das tomadas
+
+O parâmetro opcional `--ajustar-timbre` de `dub.py` usa uma guia de diálogos isolados e o campo `character_id` de cada fala para estimar uma equalização suave por personagem. Use um roteiro JSON revisado com IDs distintos. Um SRT importado como narrador único mistura os perfis. Gravações com música ou personagens trocados comprometem a comparação.
+
+Com as dependências adicionais de `requirements-timbre.txt`, é possível reutilizar os WAVs existentes. A pasta de saída deve ser nova.
+
+~~~powershell
+& $py dub.py cena.json prova-timbre --wavs gravacoes --guia original_limpo.wav --ajustar-timbre
+~~~
+
+Por padrão, o ajuste mantém a altura e o número de amostras. Para aproximar também o tom de uma fala, acrescente `"semitons": "auto"` ao objeto dessa fala no roteiro. A correção automática limita a mudança a 1,7 semitom para cima ou para baixo. Para controlar manualmente, use um número de -2 a 2, como `"semitons": -0.85`. Não há alteração de altura sem medição válida de voz. O relatório registra a correção e as frequências medianas estimadas antes do ajuste. Compare a escuta de cada versão. Proximidade de frequência não mede identidade vocal.
+
+O programa exclui sobreposições e janelas sem guia completa do cálculo. As alterações afetam a prévia e os trechos finais. As gravações originais permanecem intactas. O comando portátil `Dublar.ps1` continua independente deste modo experimental.
+
 ## O que o motor faz
 
 1. Lê segmentos planos e o WAV audio_cache/<audio_hash>.wav de projetos Dub. Ignora cache com pending_audio. Também aceita gravações ID.wav ou ID_t1.wav, ID_t2.wav etc. O modo neural gera de uma a três opções por fala com sementes diferentes.
