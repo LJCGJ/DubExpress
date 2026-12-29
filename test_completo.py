@@ -59,8 +59,8 @@ class ProjetoFalso(unittest.TestCase):
     def gravar(self, nome, obj):
         (self.projeto / nome).write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
 
-    def rodar(self, *opcoes, tomada=None, notas=None):
-        saida = self.raiz / "saida"
+    def rodar(self, *opcoes, tomada=None, notas=None, saida="saida"):
+        saida = self.raiz / saida
         a = completo.parser().parse_args([str(self.projeto), str(saida), *map(str, opcoes)])
         self.chamadas = []
 
@@ -139,7 +139,7 @@ class ProjetoFalso(unittest.TestCase):
         self.assertTrue(1.2 * motor.SR <= len(x) <= 15 * motor.SR)
 
     def test_fluxo_inteiro_sem_video_gera_mixagem_legenda_e_resumo(self):
-        codigo, saida, tela = self.rodar("--tomadas", 1)
+        codigo, saida, tela = self.rodar("--tomadas", 1, "--entonacao")
         self.assertEqual(codigo, 0, tela)
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual((resumo["falas"], resumo["dubladas"], resumo["interpretadas"]), (3, 3, 3))
@@ -184,7 +184,7 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual(len(self.chamadas), 2)
 
     def test_nenhuma_tomada_certa_gera_mais_uma(self):
-        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, .3, .9])
+        codigo, saida, _ = self.rodar("--de", 5, "--entonacao", notas=[.2, .3, .9])
         self.assertEqual(codigo, 0)
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
         self.assertEqual(r["tomada"], "SEG_0003_t3")
@@ -224,6 +224,32 @@ class ProjetoFalso(unittest.TestCase):
         codigo, saida, _ = self.rodar("--de", 5, notas=[.67, 1.])
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
         self.assertEqual(r["tomada"], "SEG_0003_t2")
+
+    def test_por_padrao_a_fala_original_nao_guia_a_pronuncia(self):
+        # O exemplo que o modelo imita é a voz em português, nunca a fala estrangeira.
+        codigo, saida, _ = self.rodar("--tomadas", 2)
+        self.assertEqual(codigo, 0)
+        self.assertFalse(any(c["estilo"] for c in self.chamadas))
+        resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
+        self.assertEqual(resumo["entonacao_guiada"], 0)
+
+    def test_por_padrao_o_tom_da_voz_segue_o_da_fala_original(self):
+        # Original a 140 Hz na segunda fala; a tomada sai a 180 Hz. O ajuste aproxima, até 1,7 semitom.
+        codigo, saida, _ = self.rodar("--tomadas", 1, tomada=lambda t: som(800, 180))
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))
+        self.assertTrue(all(l["semitons"] == "auto" for l in json.loads((saida / "roteiro.json").read_text(encoding="utf-8"))))
+        ze = next(x for x in r if x["personagem"] == "Seu_Z")
+        self.assertTrue(ze["timbre"]["aplicado"])
+        self.assertLess(ze["timbre"]["semitons"], -1)
+        codigo, saida2, _ = self.rodar("--tomadas", 1, "--sem-timbre", tomada=lambda t: som(800, 180), saida="sem")
+        self.assertNotIn("timbre", json.loads((saida2 / "relatorio.json").read_text(encoding="utf-8"))[0])
+
+    def test_vozes_proprias_substituem_as_do_dub(self):
+        motor.salvar(self.raiz / "minha.wav", som(3000, 200))
+        (self.raiz / "vozes.json").write_text(json.dumps({"Lucia": "minha.wav", "Seu_Z": "minha.wav"}), encoding="utf-8")
+        codigo, saida, _ = self.rodar("--tomadas", 1, "--vozes", self.raiz / "vozes.json")
+        self.assertEqual(codigo, 0)
+        self.assertEqual({c["ref"] for c in self.chamadas}, {"minha.wav"})
 
     def test_ultimo_recurso_acelera_ate_o_teto_e_avisa(self):
         # 1,85 s para 1,6 s de janela: 1,16×. Passa de 1,08× e cabe no teto de 1,2×.

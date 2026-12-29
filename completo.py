@@ -129,7 +129,7 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
                      character_id=nomes.get(f.get("character_id"), f.get("character_id") or "NARRADOR"),
                      start=float(f["start"]), end=float(f["end"]),
                      source_text=f.get("source_text", ""), target_text=f["target_text"].strip(),
-                     estilo="auto")
+                     estilo="auto", semitons="auto")
         if f.get("overlapped"):
             linha["overlapped"] = True
         if f.get("speaker_status") in ("unknown", "uncertain") and not f.get("reviewed"):
@@ -303,6 +303,18 @@ def resumo(relatorio, avisos_voz):
         avisos_de_voz=avisos_voz)
 
 
+def timbre_disponivel(a):
+    """Aproximar a voz da original é o padrão. Sem as dependências, segue sem."""
+    if a.sem_timbre:
+        return False
+    try:
+        import parselmouth, scipy  # noqa: F401
+    except ImportError:
+        print("Aviso: sem requirements-timbre.txt, a voz não é aproximada da original.")
+        return False
+    return True
+
+
 def conferencia(a):
     """Pasta do reconhecedor, se ele estiver instalado e não tiver sido dispensado."""
     if a.sem_conferencia:
@@ -365,13 +377,18 @@ def rodar(a):
             return 0
         a.roteiro = preparo / "roteiro.json"
 
+    if a.vozes:
+        # Gravações do usuário no lugar das vozes do Dub. Ele responde pela autorização.
+        if not a.vozes.is_file():
+            raise ValueError(f"Não achei {a.vozes}.")
+        vozes, avisos_voz = a.vozes.resolve(), []
     if not modelo_pronto(a.modelo_onnx):
         raise ValueError(f"Modelo de voz ausente em {a.modelo_onnx}. Rode: python completo.py --baixar-modelo")
     codigo = executar(SimpleNamespace(
         fonte=a.roteiro, saida=pasta, neural=True, roteiro=False, wavs=None, limite=None,
         video=None, guia=guia, vozes=vozes, autorizo_vozes=True, tomadas=a.tomadas,
-        ajustar_timbre=a.ajustar_timbre, modelo_onnx=a.modelo_onnx, device="cpu",
-        entonacao=not a.sem_entonacao, aceleracao_maxima=a.aceleracao_maxima,
+        ajustar_timbre=timbre_disponivel(a), modelo_onnx=a.modelo_onnx, device="cpu",
+        entonacao=a.entonacao, aceleracao_maxima=a.aceleracao_maxima,
         conferir=conferencia(a)))
     relatorio = json_ler(pasta / "relatorio.json")
     linhas = json_ler(pasta / "roteiro.json")
@@ -400,10 +417,13 @@ def parser():
     p.add_argument("--tomadas", type=int, choices=[1, 2, 3], default=2)
     p.add_argument("--aceleracao-maxima", type=float, default=1.2, metavar="X",
                    help="Último recurso quando nada cabe em 1,08× (padrão 1.2)")
-    p.add_argument("--sem-entonacao", action="store_true", help="Não usar a fala original como guia de entonação")
+    p.add_argument("--entonacao", action="store_true",
+                   help="Experimental: a fala original guia a melodia. Pode trazer sotaque estrangeiro")
+    p.add_argument("--vozes", type=Path, help="vozes.json com gravações suas ou autorizadas, no lugar das vozes do Dub")
     p.add_argument("--reconhecedor", type=Path, help="Pasta do reconhecedor (padrão: whisper-small ao lado do modelo de voz)")
     p.add_argument("--sem-conferencia", action="store_true", help="Não conferir as palavras de cada tomada")
-    p.add_argument("--ajustar-timbre", action="store_true", help="Equalização por personagem (requirements-timbre.txt)")
+    p.add_argument("--sem-timbre", action="store_true",
+                   help="Não aproximar o tom e a cor da voz dos da fala original")
     p.add_argument("--de", type=float, metavar="S", help="Só as falas a partir deste segundo")
     p.add_argument("--ate", type=float, metavar="S", help="Só as falas até este segundo")
     return p

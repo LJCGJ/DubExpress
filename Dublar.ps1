@@ -112,11 +112,11 @@ function Obter-Python {
         if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel criar o ambiente. Confira se o Python 3.12 x64 esta instalado.' }
     }
     # Out-Host: a saida de um programa dentro de uma funcao viraria parte do valor devolvido.
-    & $py -c 'import onnxruntime, tokenizers, numpy, faster_whisper' 2>$null | Out-Host
+    & $py -c 'import onnxruntime, tokenizers, numpy, faster_whisper, scipy, parselmouth' 2>$null | Out-Host
     if ($LASTEXITCODE -ne 0) {
         if ($Offline) { throw 'Dependencias ausentes. Rode uma vez com -Completo e internet.' }
         Write-Host 'Instalando as dependencias do modo completo...'
-        & $py -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot 'requirements-onnx.txt') -r (Join-Path $PSScriptRoot 'requirements-conferencia.txt') | Out-Host
+        & $py -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot 'requirements-onnx.txt') -r (Join-Path $PSScriptRoot 'requirements-conferencia.txt') -r (Join-Path $PSScriptRoot 'requirements-timbre.txt') | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'A instalacao das dependencias falhou. Veja a mensagem acima.' }
     }
     return $py
