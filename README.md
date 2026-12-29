@@ -172,3 +172,38 @@ O programa exclui sobreposições e janelas sem guia completa do cálculo. As al
 Em Linux, a suíte automatizada cobriu o encaixe, preservação aproximada de frequência, sobreposição, pausas, referências por personagem com sintetizador simulado, isolamento da origem e saídas. No vídeo de teste, a importação recuperou 19 legendas. Com sinais técnicos nas 19 janelas, a duração da imagem permaneceu em 98,110833 s. Os sinais não demonstram naturalidade. Não foi possível ouvir o modelo nesta máquina, validar a instalação no Windows ou testar a janela gráfica em execução.
 
 Na revisão de [Dub_Aud_Vid](https://github.com/LJCGJ/Dub_Aud_Vid), confira crates/dub-core/src/pipeline.rs nas linhas 776–803, 916–921 e 1133–1137, crates/dub-core/src/timing.rs nas linhas 27–78 e crates/dub-runtime/src/voices.rs nas linhas 14–15 e 311–313. A velocidade inicial pode depender da proporção de caracteres e depois há um ajuste de duração. São hipóteses de escuta. A arquitetura deste experimento usa Python para validar a proposta separadamente do núcleo Rust/C++. O motor opcional segue a [API do Chatterbox Multilingual](https://pypi.org/project/chatterbox-tts/0.1.7/). Pesos e ferramentas externas têm licenças próprias.
+
+## Montar uma cena com vozes já escolhidas
+
+Use `montagem.py` quando quiser manter as interpretações aprovadas e ajustar apenas a posição de cada tomada. Este comando roda separado do fluxo automático de `Dublar.ps1`. A versão restaurada mantém o modo portátil anterior, que usa as vozes do Dub. A montagem dirigida usa apenas as gravações fornecidas, sem sintetizar ou substituir falas.
+
+Com Python 3.11 ou superior e NumPy, extraia a sessão na pasta local `resultados` e use uma saída nova. O vídeo exige também FFmpeg, disponível no PATH, pelo caminho em `DUB_FFMPEG` ou como `ffmpeg.exe` ao lado de motor.py.
+
+~~~powershell
+$py = ".\.venv\Scripts\python.exe"
+& $py montagem.py resultados\sessao\cena.json resultados\escuta --video resultados\sessao\original.mp4
+~~~
+
+A saída inclui `mix.wav` e `previa.mp4`. Sem `--video`, gera somente o WAV. Guarde os arquivos pessoais em `resultados`, que está fora do controle de versão.
+
+### Preparar outra cena
+
+Crie um JSON em UTF-8 com caminhos relativos dentro da mesma pasta. Todos os WAVs devem usar PCM de 16 bits, um ou dois canais e a mesma frequência. O fundo sem diálogos define a duração da mixagem. O vídeo deve ter o mesmo início e duração do fundo.
+
+~~~json
+{
+  "fundo": "ambiente.wav",
+  "falas": [
+    {
+      "id": "F01",
+      "personagem": "Ana",
+      "inicio": 1.25,
+      "wav": "tomadas/01.wav"
+    }
+  ]
+}
+~~~
+
+O campo `inicio` posiciona o começo do WAV em segundos, inclusive o silêncio que houver nele. Prepare cada gravação já com a interpretação, a velocidade e o volume desejados. As sobreposições são somadas. A mixagem não muda o tom, a duração ou o ganho das pistas. Ela interrompe a execução em caso de arquivo ausente, tomada muda, pico acima do limite ou áudio além da duração do fundo.
+
+Para conferir a integridade de uma tomada, inclua na fala a chave opcional `sha256` com o resumo do WAV em hexadecimal minúsculo. A sessão da amostra usa essa conferência em todas as falas. Para substituir uma tomada de propósito, atualize seu resumo com `(Get-FileHash .\tomadas\01.wav -Algorithm SHA256).Hash.ToLowerInvariant()` na pasta da cena.
