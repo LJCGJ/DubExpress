@@ -97,7 +97,33 @@ $py = ".\.venv\Scripts\python.exe"
 & $py dub.py leitura\roteiro.json teste01 --wavs gravacoes --guia voz_isolada.wav
 ```
 
-Fora do Windows, use Python 3.11 em um venv, FFmpeg e NumPy. Instale requirements-neural.txt e rode `python dub.py --baixar-modelo` apenas se quiser o modo neural. Após a preparação, o adaptador solicita operação offline ao Hugging Face. Para a interface, use `python estudio.py` com Tk instalado. **Códigos de saída** — 0 para leitura ou montagem completa, 2 para montagem parcial, 1 para erro de execução. Erros de uso do argparse também retornam 2.
+Fora do Windows, use Python 3.11 em um venv, FFmpeg e NumPy. Instale requirements-neural.txt e rode `python dub.py --baixar-modelo` apenas se quiser o modo neural. Após a preparação, o adaptador solicita operação offline ao Hugging Face. Para a interface, use `python estudio.py` com Tk instalado. **Códigos de saída** — 0 para leitura ou montagem completa, 2 para montagem parcial ou com falas preservadas, 1 para erro de execução. Erros de uso do argparse também retornam 2.
+
+### Revisão e montagem com um projeto do Dub
+
+O laboratório lê o elenco, a transcrição, as traduções e os tempos da pasta gerada pelo modo portátil. Abra a pasta **projeto** na opção 2 do estúdio ou use o terminal. Os comandos abaixo pressupõem o ambiente Python e as variáveis `$py` e `$p` dos exemplos anteriores. Use sempre uma saída nova em `resultados`.
+
+~~~powershell
+& $py dub.py $p resultados\revisao --roteiro
+& $py dub.py $p resultados\previa --limite 10 --folga-ms 200
+& $py dub.py $p resultados\filme --video "D:\Videos\minha cena.mp4" --fundo-projeto --ganho-fundo 0.85 --folga-ms 200 --preservar-dub
+~~~
+
+- **Revisão** — veja no painel o inglês, o português, o nome e a voz do projeto de origem. Use “Confirmar personagem” para filtrar as falas em dúvida. O painel apenas exibe os dados. Faça a correção pelo PowerShell no projeto ou edite uma cópia do roteiro. `resumo.json` lista possíveis falas sem transcrição e mostra por personagem o número de medições e o desvio médio absoluto de início e fim em milissegundos. A medição usa atividade sonora da guia, sem análise labial.
+- **Tempo** — por padrão a janela é estrita. Com `--folga-ms` de 1 a 250, só se todas as tomadas falharem, a última parte pode usar um trecho livre antes da próxima fala, reservando 150 ms de intervalo. A guia, se presente, veta os quadros acima de aproximadamente −46 dBFS. Sem guia, só os tempos do roteiro estão disponíveis. A última fala não se estende além da janela.
+- **Preservação** — `--preservar-dub` requer o projeto completo de diálogos, sem edições pendentes, com `voice_dubbed.wav` e `dub_end` válidos. Se um encaixe falhar, mantém a voz PT anterior naquele trecho. Quando as vozes se cruzam, mantém o grupo inteiro para evitar duplicação. Nas substituições isoladas, aproxima o volume ativo da faixa anterior. “Preservada” indica que a fala ainda precisa de revisão. O retorno continua sendo 2 quando sobram pendências. Para substituir apenas alguns trechos, combine esta opção com `--wavs` e forneça as novas tomadas por ID.
+- **Mixagem** — `--fundo-projeto` usa o fundo separado dentro da pasta. Para um WAV externo sincronizado, use `--fundo caminho.wav` em seu lugar. Use música e efeitos sem diálogos. A faixa de voz em `previa.wav` continua isolada. No MP4, a faixa padrão inclui o fundo quando selecionado e a segunda contém o áudio de entrada, se houver. O vídeo recebe aviso de IA e legendas opcionais em português. `previa.srt` contém as falas com áudio e texto. Use o vídeo correspondente à linha de tempo do projeto, inclusive se for um recorte.
+
+### Reutilizar tomadas neurais
+
+~~~powershell
+& $py dub.py cena.json resultados\v1 --neural --versao-modelo pesos1 --vozes vozes.json --autorizo-vozes
+& $py dub.py cena.json resultados\v2 --neural --versao-modelo pesos1 --vozes vozes.json --autorizo-vozes --reutilizar resultados\v1
+~~~
+
+O PyTorch usa o identificador dos pesos que você informou. Troque-o sempre que mudar os pesos. No estúdio, preencha a versão já na primeira execução. No CLI com ONNX, o índice é automático e lê o conteúdo dos pesos e do tokenizador. A conferência pode levar algum tempo. Acrescente `--reutilizar` à segunda execução com o mesmo modelo.
+
+Mantenha os IDs estáveis. A assinatura considera personagem, texto, referência efetiva, intensidade, semente, modelo, adaptador e versões de bibliotecas. Somente WAVs íntegros da pasta `trechos` com assinatura em `tomadas.json` são reaproveitados. A cada revisão, o encaixe e a mixagem são refeitos. O índice não substitui a autorização das referências. Guarde essas saídas localmente.
 
 ## Direção de voz
 
@@ -185,21 +211,21 @@ Com as dependências adicionais de `requirements-timbre.txt`, é possível reuti
 & $py dub.py cena.json prova-timbre --wavs gravacoes --guia original_limpo.wav --ajustar-timbre
 ~~~
 
-Por padrão, o ajuste mantém a altura e o número de amostras. Para aproximar também o tom de uma fala, acrescente `"semitons": "auto"` ao objeto dessa fala no roteiro. A correção automática limita a mudança a 1,7 semitom para cima ou para baixo. Para controlar manualmente, use um número de -2 a 2, como `"semitons": -0.85`. Não há alteração de altura sem medição válida de voz. O relatório registra a correção e as frequências medianas estimadas antes do ajuste. Compare a escuta de cada versão. Proximidade de frequência não mede identidade vocal.
+Por padrão, o ajuste mantém a altura e o número de amostras. Para aproximar também o tom de uma fala, acrescente `"semitons": "auto"` ao objeto dessa fala no roteiro. O ajuste automático usa uma correção comum por personagem, a partir da mediana das diferenças nas falas marcadas como automáticas. A correção limita a mudança a 1,7 semitom para cima ou para baixo. Para controlar manualmente, use um número de -2 a 2, como `"semitons": -0.85`. Não há alteração de altura sem medição válida de voz. O relatório registra a correção e as frequências medianas estimadas antes do ajuste. Compare a escuta de cada versão. Proximidade de frequência não mede identidade vocal.
 
-O programa exclui sobreposições e janelas sem guia completa do cálculo. As alterações afetam a prévia e os trechos finais. As gravações originais permanecem intactas. O comando portátil `Dublar.ps1` continua independente deste modo experimental.
+O programa exclui falas de identificação incerta ainda sem confirmação, sobreposições e janelas sem guia completa do cálculo. As alterações afetam a prévia e os trechos finais. As gravações originais permanecem intactas. O comando portátil `Dublar.ps1` continua independente deste modo experimental.
 
 ## O que o motor faz
 
 1. Lê segmentos planos e o WAV audio_cache/<audio_hash>.wav de projetos Dub. Ignora cache com pending_audio. Também aceita gravações ID.wav ou ID_t1.wav, ID_t2.wav etc. O modo neural gera de uma a três opções por fala com sementes diferentes.
 2. Detecta atividade por energia em quadros de 10 ms. Preserva uma margem e só reposiciona blocos quando a quantidade de blocos detectados coincide. A guia pode indicar um início posterior ao início da legenda. A guia e a tomada usam o mesmo limiar de pausa interna de 240 ms. Quando a contagem de blocos diverge, a tomada recebe um aviso e perde prioridade na seleção.
 3. Mantém o ritmo se couber. Se necessário, tenta FFmpeg atempo até 1,08× a partir do original, confere a duração produzida e rejeita o excesso. A variação lenta de energia segue a guia até ±3 dB. Não corrige pitch artificialmente. A escolha automática favorece tempo e pausas, sem reconhecer se as palavras foram pronunciadas corretamente. Na síntese neural, o relatório guarda a intensidade inicial em `expressao_solicitada` e a da opção selecionada em `expressao`. A intensidade é um parâmetro do gerador, não uma medição da emoção ouvida.
-4. Posiciona cada fala por amostra absoluta a 24 kHz mono. Não empurra as seguintes. A janela posterior em conflito vai para revisão. O WAV contém apenas voz. O MP4 opcional mantém uma trilha separada para comparar. Não inclui mixagem de fundo nem sincronização labial por imagem.
+4. Posiciona cada fala por amostra absoluta a 24 kHz mono. Não empurra as seguintes. A janela posterior em conflito vai para revisão. O WAV contém apenas voz. O MP4 opcional mantém uma trilha separada para comparar. O fundo separado é opcional. Não há sincronização labial por imagem.
 
 **Limites.** O piloto não analisa lábios, não corrige uma marcação original errada e não garante equivalência emocional. Trechos curtos, respirações e áudio com ruído podem enganar a detecção de energia. Se faltar uma palavra, revise o corte ou a síntese. Canto e sobreposições não são resolvidos automaticamente. A trilha e a guia são carregadas em RAM. Priorize cenas curtas. O limite de 8% e os avisos de caracteres/s são escolhas experimentais.
 
 ## Verificação e origem
 
-Em Linux, a suíte automatizada cobriu o encaixe, preservação aproximada de frequência, sobreposição, pausas, referências por personagem com sintetizador simulado, isolamento da origem e saídas. No vídeo de teste, a importação recuperou 19 legendas. Com sinais técnicos nas 19 janelas, a duração da imagem permaneceu em 98,110833 s. Os sinais não demonstram naturalidade. Não foi possível ouvir o modelo nesta máquina, validar a instalação no Windows ou testar a janela gráfica em execução.
+Em Linux, a suíte automatizada cobriu o encaixe, preservação aproximada de frequência, sobreposição, pausas, referências por personagem com sintetizador simulado, isolamento da origem e saídas. No vídeo de teste, a importação recuperou 19 legendas. Com sinais técnicos nas 19 janelas, a duração da imagem permaneceu em 98,110833 s. Os sinais não demonstram naturalidade. A suíte do modo portátil no Windows inclui uma rodada completa com vídeo sintético quando a mensagem de commit contém `[teste-e2e]`. A janela gráfica e a qualidade subjetiva das vozes exigem conferência manual.
 
 Na revisão de [Dub_Aud_Vid](https://github.com/LJCGJ/Dub_Aud_Vid), confira crates/dub-core/src/pipeline.rs nas linhas 776–803, 916–921 e 1133–1137, crates/dub-core/src/timing.rs nas linhas 27–78 e crates/dub-runtime/src/voices.rs nas linhas 14–15 e 311–313. A velocidade inicial pode depender da proporção de caracteres e depois há um ajuste de duração. São hipóteses de escuta. A arquitetura deste experimento usa Python para validar a proposta separadamente do núcleo Rust/C++. O motor opcional segue a [API do Chatterbox Multilingual](https://pypi.org/project/chatterbox-tts/0.1.7/). Pesos e ferramentas externas têm licenças próprias.

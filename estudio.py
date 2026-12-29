@@ -13,8 +13,8 @@ RAIZ = Path(__file__).resolve().parent
 def abrir():
     tela = tk.Tk()
     tela.title("DubExpress • laboratório local")
-    tela.geometry("720x560")
-    tela.minsize(640, 530)
+    tela.geometry("740x700")
+    tela.minsize(660, 670)
     corpo = ttk.Frame(tela, padding=24)
     corpo.pack(expand=True, fill="both")
     corpo.columnconfigure(0, weight=1)
@@ -25,6 +25,12 @@ def abrir():
     processo = None
     parcial = tk.BooleanVar(value=True)
     usar_guia = tk.BooleanVar(value=False)
+    preservar = tk.BooleanVar()
+    mixar = tk.BooleanVar()
+    folga = tk.BooleanVar()
+    ajustar = tk.BooleanVar()
+    reutilizar = tk.BooleanVar()
+    versao = tk.StringVar()
 
     def executar(tipo):
         nonlocal processo
@@ -66,11 +72,40 @@ def abrir():
                 if not guia:
                     return
                 args += ["--guia", guia]
-            if video.get():
+            if tipo == "cache" and preservar.get():
+                if parcial.get():
+                    messagebox.showerror("Projeto", "Desmarque o limite de três falas para preservar o projeto.")
+                    return
+                args += ["--preservar-dub"]
+            if folga.get():
+                args += ["--folga-ms", "200"]
+            if ajustar.get():
+                args += ["--ajustar-timbre"]
+            if tipo in ("neural", "piloto"):
+                if versao.get().strip():
+                    args += ["--versao-modelo", versao.get().strip()]
+                if reutilizar.get():
+                    if not versao.get().strip():
+                        messagebox.showerror("Tomadas", "Informe a mesma versão de pesos da prévia anterior.")
+                        return
+                    anterior = filedialog.askdirectory(title="Prévia anterior com tomadas.json")
+                    if not anterior:
+                        return
+                    args += ["--reutilizar", anterior]
+            if video.get() or mixar.get():
                 mp4 = filedialog.askopenfilename(title="Vídeo de comparação", filetypes=[("MP4", "*.mp4")])
                 if not mp4:
                     return
                 args += ["--video", mp4]
+                if mixar.get():
+                    if tipo == "cache":
+                        args += ["--fundo-projeto"]
+                    else:
+                        fundo = filedialog.askopenfilename(title="Fundo sem diálogos desde o início",
+                                                           filetypes=[("Áudio WAV", "*.wav")])
+                        if not fundo:
+                            return
+                        args += ["--fundo", fundo]
         estado.set("Processando localmente… Veja os detalhes no terminal.")
         for botao in botoes:
             botao.state(["disabled"])
@@ -102,6 +137,17 @@ def abrir():
     ttk.Checkbutton(corpo, text="Selecionar voz original isolada (WAV) para guiar as pausas",
                     variable=usar_guia).grid(sticky="w")
     ttk.Checkbutton(corpo, text="Criar MP4 para conferir a sincronia com a imagem", variable=video).grid(sticky="w")
+    ttk.Checkbutton(corpo, text="Preservar a dublagem nas pendências (projeto completo da opção 2)",
+                    variable=preservar).grid(sticky="w")
+    ttk.Checkbutton(corpo, text="Incluir o fundo separado do jogo no MP4", variable=mixar).grid(sticky="w")
+    ttk.Checkbutton(corpo, text="Usar até 200 ms da pausa seguinte se necessário", variable=folga).grid(sticky="w")
+    ttk.Checkbutton(corpo, text="Ajustar timbre por personagem (requer guia e dependências de timbre)",
+                    variable=ajustar).grid(sticky="w")
+    opcoes = ttk.Frame(corpo)
+    opcoes.grid(sticky="ew")
+    ttk.Label(opcoes, text="Versão dos pesos PyTorch").pack(side="left")
+    ttk.Entry(opcoes, textvariable=versao, width=14).pack(side="left", padx=6)
+    ttk.Checkbutton(opcoes, text="Reusar tomadas da prévia anterior", variable=reutilizar).pack(side="left")
     ttk.Label(corpo, textvariable=estado, wraplength=560).grid(sticky="w", pady=12)
     tela.mainloop()
 

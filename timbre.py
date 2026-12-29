@@ -6,6 +6,7 @@ from scipy import signal
 from scipy.ndimage import gaussian_filter1d
 
 from motor import SR
+from revisao import incerta
 
 
 def _tom(x):
@@ -100,7 +101,7 @@ def perfis(linhas, relatorio, trilha, original):
         proximo = round(linhas[i+1]["start"] * SR) if i+1 < len(linhas) else fim
         conflito = ini < anterior or fim > proximo or l.get("overlapped")
         anterior = max(anterior, fim)
-        if conflito or not r["audio"] or not r["personagem"] or fim > len(original):
+        if conflito or incerta(l) or not r["audio"] or not r["personagem"] or fim > len(original):
             continue
         elegiveis.add(r["id"])
         grupos.setdefault(r["personagem"], []).append((ini, fim))
@@ -121,3 +122,24 @@ def perfis(linhas, relatorio, trilha, original):
         if pares:
             filtros[personagem] = equalizacao(*(np.concatenate(lado) for lado in zip(*pares)))
     return filtros, elegiveis
+
+
+def tons_por_personagem(linhas, relatorio, trilha, original, elegiveis):
+    """Uma transposição por papel. Cada fala confiável contribui com um voto."""
+    grupos = {}
+    for l, r in zip(linhas, relatorio):
+        if r["id"] not in elegiveis or l.get("semitons") != "auto":
+            continue
+        a, b = (round(l[k]*SR) for k in ("start", "end"))
+        if b-a < .4*SR:
+            continue
+        pt, guia = _tom(trilha[a:b]), _tom(original[a:b])
+        if pt and guia:
+            delta = 12 * np.log2(guia / pt)
+            if abs(delta) < 10:
+                grupos.setdefault(r["personagem"], []).append(delta)
+    tons = {}
+    for personagem, valores in grupos.items():
+        distancia = np.median(valores)
+        tons[personagem] = float(np.clip(.6 * distancia, -1.7, 1.7)) if abs(distancia) >= .6 else 0.
+    return tons
