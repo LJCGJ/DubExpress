@@ -1,0 +1,297 @@
+"""Fluxo completo: projeto do Dub → roteiro → vozes → interpretação → mixagem.
+
+Usa um projeto do Dub artificial e um sintetizador simulado. Não ouve nada.
+"""
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import completo
+import dub
+import motor
+
+
+def som(ms, hz=210, nivel=.15):
+    t = np.arange(round(ms * motor.SR / 1000)) / motor.SR
+    return (nivel * np.sin(2 * np.pi * hz * t)).astype("f")
+
+
+def silencio(ms):
+    return np.zeros(round(ms * motor.SR / 1000), dtype="f")
+
+
+class ProjetoFalso(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.raiz = Path(self.tmp.name)
+        self.projeto = self.raiz / "projeto"
+        (self.projeto / "audio_cache").mkdir(parents=True)
+        # Voz original: três falas de 1 s, em 1 s, 3 s e 5,2 s.
+        guia = np.concatenate([silencio(1000), som(1000), silencio(1000), som(1000, 140),
+                               silencio(1200), som(1000), silencio(1800)])
+        motor.salvar(self.projeto / "voz.wav", guia)
+        motor.salvar(self.projeto / "fundo.wav", som(8000, 90, .05))
+        falas = []
+        for n, (ini, fim, quem, texto, ms) in enumerate([
+                (1.0, 2.0, "C1", "Tudo bem?", 900), (3.0, 4.0, "C2", "Tudo certo.", 950),
+                (5.2, 6.2, "C1", "Então vamos embora daqui agora.", 1500)]):
+            h = f"h{n}"
+            motor.salvar(self.projeto / "audio_cache" / f"{h}.wav", som(ms, 180 + 40 * n))
+            falas.append(dict(segment_id=f"SEG_{n+1:04}", character_id=quem, start=ini, end=fim,
+                              source_text="x", target_text=texto, audio_hash=h, kind="speech",
+                              pending_audio=False, overlapped=False, speaker_status="confirmed"))
+        self.gravar("segments.json", falas)
+        self.gravar("characters.json", [dict(character_id="C1", name="Lucia"),
+                                         dict(character_id="C2", name="Seu Zé")])
+        self.gravar("project.json", dict(separated=True, voice_path="voz.wav",
+                                          background_path="fundo.wav", video="/nao/existe.mp4"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def gravar(self, nome, obj):
+        (self.projeto / nome).write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+
+    def rodar(self, *opcoes, tomada=None, notas=None):
+        saida = self.raiz / "saida"
+        a = completo.parser().parse_args([str(self.projeto), str(saida), *map(str, opcoes)])
+        self.chamadas = []
+
+        def gerar(texto, ref, expressao, destino, seed, estilo=None):
+            self.chamadas.append(dict(texto=texto, ref=Path(ref).name, estilo=estilo is not None))
+            x = (tomada or (lambda t: som(800)))(texto)
+            motor.salvar(destino, x)
+            return x
+        with contextlib.ExitStack() as pilha:
+            falso = pilha.enter_context(patch("neural_onnx.NeuralOnnx"))
+            pilha.enter_context(patch("completo.modelo_pronto", return_value=True))
+            if notas:
+                # Reconhecedor simulado: uma nota por tomada, na ordem em que foram geradas.
+                fila = iter(notas)
+                ouvinte = pilha.enter_context(patch("conferir.Conferente"))
+                ouvinte.return_value.conferir.side_effect = lambda x, texto: (next(fila), "ouvido")
+                pilha.enter_context(patch("completo.conferencia", return_value=self.raiz))
+            tela = pilha.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            falso.return_value.gerar.side_effect = gerar
+            codigo = completo.rodar(a)
+        return codigo, saida, tela.getvalue()
+
+    def test_roteiro_usa_nomes_e_estica_a_janela_sobre_o_silencio(self):
+        _, _, falas, nomes = completo.ler_projeto(self.projeto)
+        self.assertEqual(nomes, {"C1": "Lucia", "C2": "Seu_Z"})
+        linhas = completo.montar_roteiro(self.projeto, falas, nomes)
+        self.assertEqual([l["character_id"] for l in linhas], ["Lucia", "Seu_Z", "Lucia"])
+        # 1 s de silêncio depois da primeira: avança os 0,6 s permitidos.
+        self.assertAlmostEqual(linhas[0]["end"], 2.6)
+        self.assertAlmostEqual(linhas[2]["end"], 6.8)
+        self.assertTrue(all(Path(l["audio_reserva"]).is_file() for l in linhas))
+        # Colada na seguinte: para 0,08 s antes dela.
+        falas[1]["start"] = 2.3
+        linhas = completo.montar_roteiro(self.projeto, falas, nomes)
+        self.assertAlmostEqual(linhas[0]["end"], 2.22)
+
+    def test_fala_que_nao_cabe_pega_o_tempo_que_sobra_na_vizinha_colada(self):
+        linhas = [dict(segment_id="A", start=0.0, end=4.0, target_text="a"),
+                  dict(segment_id="B", start=4.0, end=4.3, target_text="b"),   # precisa de 0,6
+                  dict(segment_id="C", start=4.3, end=5.0, target_text="c"),   # precisa de 1,5, sem vizinha com sobra
+                  dict(segment_id="D", start=9.0, end=9.3, target_text="d")]   # longe de todas
+        pede = {"A": 2.5, "B": .6, "C": 1.5, "D": .9}
+        mudou = completo.redistribuir(linhas, precisa=lambda l: pede[l["segment_id"]])
+        a, b, c, d = linhas
+        # B ganha 0,3 s de A, que tinha 1,5 s sobrando; começa 0,3 s antes.
+        self.assertAlmostEqual(a["end"], 3.7)
+        self.assertAlmostEqual(b["start"], 3.7)
+        self.assertAlmostEqual(b["end"] - b["start"], .6)
+        # C não tem de quem pegar: B ficou exata. D está isolada.
+        self.assertEqual((c["start"], c["end"], d["start"], d["end"]), (4.3, 5.0, 9.0, 9.3))
+        self.assertEqual(mudou, 2)
+        self.assertEqual((b["guia_inicio"], b["guia_fim"]), (4.0, 4.3))
+        self.assertEqual((a["guia_inicio"], a["guia_fim"]), (0.0, 4.0))
+        self.assertNotIn("guia_inicio", c)
+        # Ninguém se afasta mais que o limite de onde o ator começou.
+        linhas = [dict(segment_id="A", start=0.0, end=6.0, target_text="a"),
+                  dict(segment_id="B", start=6.0, end=6.2, target_text="b")]
+        completo.redistribuir(linhas, precisa=lambda l: {"A": 1.0, "B": 3.0}[l["segment_id"]])
+        self.assertAlmostEqual(linhas[1]["start"], 5.2)
+
+    def test_trecho_e_falas_sem_texto(self):
+        _, _, falas, nomes = completo.ler_projeto(self.projeto)
+        falas[1]["target_text"] = "  "
+        linhas = completo.montar_roteiro(self.projeto, falas, nomes, de=2.5, ate=7)
+        self.assertEqual([l["segment_id"] for l in linhas], ["SEG_0003"])
+
+    def test_referencia_vem_da_voz_do_dub_e_quem_fala_pouco_empresta(self):
+        _, _, falas, nomes = completo.ler_projeto(self.projeto)
+        linhas = completo.montar_roteiro(self.projeto, falas, nomes)
+        mapa, avisos = completo.montar_referencias(linhas, self.raiz / "v" / "vozes")
+        # Lucia tem 0,9 + 1,5 s; Seu Zé só 0,95 s, abaixo do mínimo de 1,2 s.
+        self.assertEqual(mapa["Lucia"], "vozes/Lucia.wav")
+        self.assertEqual(mapa["Seu_Z"], "vozes/Lucia.wav")
+        self.assertEqual(len(avisos), 1)
+        x = motor.ler(self.raiz / "v" / "vozes" / "Lucia.wav")
+        self.assertTrue(1.2 * motor.SR <= len(x) <= 15 * motor.SR)
+
+    def test_fluxo_inteiro_sem_video_gera_mixagem_legenda_e_resumo(self):
+        codigo, saida, tela = self.rodar("--tomadas", 1)
+        self.assertEqual(codigo, 0, tela)
+        resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
+        self.assertEqual((resumo["falas"], resumo["dubladas"], resumo["interpretadas"]), (3, 3, 3))
+        self.assertEqual(resumo["entonacao_guiada"], 3)
+        self.assertTrue(all(c["estilo"] for c in self.chamadas))
+        self.assertEqual({c["ref"] for c in self.chamadas}, {"Lucia.wav"})
+        # A mixagem tem a duração do fundo e contém voz e fundo.
+        mix = motor.ler(saida / "dublagem.wav")
+        self.assertAlmostEqual(len(mix) / motor.SR, 8.0, delta=.05)
+        self.assertGreater(motor.rms(mix[round(1.1*motor.SR):round(1.7*motor.SR)]),
+                           2 * motor.rms(mix[round(7.2*motor.SR):round(7.8*motor.SR)]))
+        self.assertGreater(motor.rms(mix[round(7.2*motor.SR):round(7.8*motor.SR)]), .01)
+        srt = (saida / "dublado.pt-BR.srt").read_text(encoding="utf-8")
+        self.assertIn("00:00:01,000 --> 00:00:02,600\nTudo bem?", srt)
+        # O projeto do Dub fica como estava.
+        self.assertEqual(sorted(p.name for p in self.projeto.iterdir()),
+                         ["audio_cache", "characters.json", "fundo.wav", "project.json", "segments.json", "voz.wav"])
+
+    def test_fala_longa_usa_o_silencio_antes_de_qualquer_outra_saida(self):
+        # 1,5 s de fala para 1 s de voz original, com 0,6 s de silêncio depois: cabe sem acelerar.
+        codigo, saida, _ = self.rodar("--tomadas", 1, tomada=lambda t: som(1500))
+        self.assertEqual(codigo, 0)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))
+        self.assertTrue(all(any("Usa o silêncio" in a for a in x["avisos"]) for x in r))
+        self.assertTrue(all(x["taxa"] == 1 for x in r))
+
+    def test_quando_a_interpretada_nao_cabe_entra_a_voz_do_dub(self):
+        # 4 s não cabem em 1,6 s nem a 1,2×. A reserva de 0,9 s cabe.
+        codigo, saida, _ = self.rodar("--tomadas", 1, "--ate", 2.5, tomada=lambda t: som(4000))
+        self.assertEqual(codigo, 0)
+        resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
+        self.assertEqual((resumo["dubladas"], resumo["interpretadas"], resumo["voz_de_reserva"]), (1, 0, 1))
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual(r["tomada"], "reserva")
+        self.assertFalse(r["entonacao_guiada"])
+
+    def test_entre_duas_tomadas_fica_a_que_diz_o_texto(self):
+        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, 1.])
+        self.assertEqual(codigo, 0)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual((r["tomada"], r["palavras"]), ("SEG_0003_t2", 1.))
+        self.assertEqual(len(self.chamadas), 2)
+
+    def test_nenhuma_tomada_certa_gera_mais_uma(self):
+        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, .3, .9])
+        self.assertEqual(codigo, 0)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual(r["tomada"], "SEG_0003_t3")
+        self.assertEqual([c["estilo"] for c in self.chamadas], [True, False, False])
+
+    def test_se_todas_erram_o_texto_entra_a_voz_do_dub(self):
+        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, .3, .1])
+        self.assertEqual(codigo, 0)
+        resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
+        self.assertEqual((resumo["voz_de_reserva"], resumo["palavras_em_duvida"]), (1, []))
+
+    def test_sem_reserva_a_fala_em_duvida_entra_com_aviso(self):
+        # A voz do Dub para esta fala tem 4 s: não cabe, então não serve de reserva.
+        motor.salvar(self.projeto / "audio_cache" / "h2.wav", som(4000))
+        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, .3, .1])
+        resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
+        self.assertEqual(resumo["palavras_em_duvida"], ["SEG_0003"])
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertTrue(any("O reconhecedor ouviu outra coisa" in a for a in r["avisos"]))
+
+    def test_frase_curta_nao_e_julgada_pelo_reconhecedor(self):
+        # "Tudo bem?" tem duas palavras: a nota fica registrada, mas não reprova.
+        codigo, saida, _ = self.rodar("--ate", 2.5, "--tomadas", 1, notas=[0.])
+        self.assertEqual(codigo, 0)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual((r["tomada"], r["palavras"]), ("SEG_0001_t1", 0.))
+        self.assertEqual(len(self.chamadas), 1)
+
+    def test_em_frase_curta_a_nota_so_desempata(self):
+        codigo, saida, _ = self.rodar("--ate", 2.5, notas=[.5, 1.])
+        self.assertEqual(codigo, 0)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual(r["tomada"], "SEG_0001_t2")
+        self.assertEqual(len(self.chamadas), 2)
+
+    def test_tomada_ouvida_inteira_ganha_da_apenas_aceitavel(self):
+        codigo, saida, _ = self.rodar("--de", 5, notas=[.67, 1.])
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual(r["tomada"], "SEG_0003_t2")
+
+    def test_ultimo_recurso_acelera_ate_o_teto_e_avisa(self):
+        # 1,85 s para 1,6 s de janela: 1,16×. Passa de 1,08× e cabe no teto de 1,2×.
+        _, _, falas, _ = completo.ler_projeto(self.projeto)
+        for f in falas:
+            f["audio_hash"] = ""  # sem reserva
+        self.gravar("segments.json", falas)
+        (self.projeto / "audio_cache" / "ref.wav").write_bytes((self.projeto / "audio_cache" / "h2.wav").read_bytes())
+        linhas = [dict(segment_id="A", character_id="LIA", start=1.0, end=2.6, target_text="Oi.", estilo="natural")]
+        roteiro = self.raiz / "r" / "roteiro.json"
+        roteiro.parent.mkdir()
+        roteiro.write_text(json.dumps(linhas), encoding="utf-8")
+        (self.raiz / "r" / "vozes.json").write_text(json.dumps({"LIA": "../projeto/audio_cache/ref.wav"}))
+        codigo, saida, _ = self.rodar("--tomadas", 1, "--roteiro", roteiro, tomada=lambda t: som(1850))
+        self.assertEqual(codigo, 0)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertGreater(r["taxa"], motor.LIMITE)
+        self.assertLessEqual(r["taxa"], 1.2)
+        self.assertTrue(any("Acelerada além" in a for a in r["avisos"]))
+        resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
+        self.assertEqual(resumo["aceleradas_alem_de_1_08"], 1)
+
+    def test_revisar_para_antes_da_voz(self):
+        codigo, saida, tela = self.rodar("--revisar")
+        self.assertEqual(codigo, 0)
+        self.assertEqual(self.chamadas, [])
+        self.assertTrue((saida / "roteiro.json").is_file() and (saida / "vozes.json").is_file())
+        self.assertFalse((saida / "previa.wav").exists())
+        self.assertIn("--roteiro", tela)
+
+    def test_projeto_sem_voz_separada_e_recusado(self):
+        self.gravar("project.json", dict(separated=False, voice_path="voz.wav", background_path="fundo.wav"))
+        with self.assertRaisesRegex(ValueError, "voz separada"):
+            self.rodar()
+
+    def test_modelo_baixado_errado_e_recusado_e_o_certo_nao_e_baixado_de_novo(self):
+        pasta = self.raiz / "modelo"
+        certo = {nome: nome.encode() for nome in completo.MODELO}
+        somas = {nome: hashlib.sha256(dados).hexdigest() for nome, dados in certo.items()}
+
+        def obter(url, destino, conteudo=certo):
+            Path(destino).write_bytes(conteudo[url.removeprefix(completo.ORIGEM)])
+        with patch.dict(completo.MODELO, somas), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(len(completo.baixar_modelo(pasta, obter)), len(somas))
+            self.assertEqual(completo.baixar_modelo(pasta, obter), [])
+            # O site devolve um texto de erro no lugar do arquivo.
+            (pasta / "tokenizer.json").write_bytes(b"limite de acesso")
+            erro = dict(certo, **{"tokenizer.json": b"We had to rate limit your IP"})
+            with self.assertRaisesRegex(ValueError, "diferente do esperado"):
+                completo.baixar_modelo(pasta, lambda u, d: obter(u, d, erro))
+            self.assertFalse((pasta / "tokenizer.json.baixando").exists())
+
+
+class Entonacao(unittest.TestCase):
+    def test_guia_de_entonacao_junta_falas_do_mesmo_personagem(self):
+        original = np.concatenate([som(1000), silencio(500), som(1500, 300), silencio(500), som(800)])
+        linhas = [dict(character_id="A", start=0, end=1.0), dict(character_id="B", start=1.5, end=3.0),
+                  dict(character_id="A", start=3.5, end=4.3)]
+        x = dub.guia_de_entonacao(original, linhas, 2, minimo=1.5)
+        # 0,8 s da própria fala, por último, mais 1 s da outra fala de A. Nada de B.
+        self.assertEqual(len(x), round(1.8 * motor.SR))
+        np.testing.assert_array_equal(x[-round(.8 * motor.SR):], original[round(3.5 * motor.SR):round(4.3 * motor.SR)])
+        # Sozinha e curta demais para o motor: sem guia.
+        self.assertIsNone(dub.guia_de_entonacao(original, linhas[1:], 1, minimo=1.5))
+        # Fala sobreposta não serve de guia.
+        linhas[2]["overlapped"] = True
+        self.assertIsNone(dub.guia_de_entonacao(original, linhas, 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

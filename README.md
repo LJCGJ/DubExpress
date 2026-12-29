@@ -30,6 +30,68 @@ A CLI usa a CPU para transcrever o inglês, traduzir, atribuir vozes e montar o 
 
 O padrão é -Qualidade medio para separar a voz original do fundo. Use minimo para consumir menos memória com o áudio original atenuado, ou alto para aumentar a precisão da transcrição. Ao trocar o nível, faça a primeira execução com internet. A opção -Voz auto mantém o elenco. Para narrador único, experimente -Voz pm_alex, -Voz pm_santa ou -Voz pf_dora. Para a melhor compatibilidade com MP4, prefira entradas H.264 com AAC.
 
+## Versão completa: do vídeo ao MP4 com voz interpretada
+
+Um comando faz tudo: o Dub transcreve, traduz, separa a voz do fundo e diz quem fala; o DubExpress refaz as vozes com interpretação, mixa com o fundo do vídeo e entrega outro MP4.
+
+~~~powershell
+.\Dublar.ps1 -Video "D:\Videos\minha cena.mp4" -TesteSegundos 60 -Completo
+~~~
+
+Precisa do [Python 3.12 x64](https://www.python.org/downloads/windows/) com o Python Launcher. Na primeira vez o script cria `.venv-onnx`, instala `requirements-onnx.txt` e `requirements-conferencia.txt` e baixa o modelo de voz (1,6 GB) e o reconhecedor que confere as palavras (0,5 GB) para `.dub-portatil\modelos`, conferindo o SHA-256 de cada arquivo. Em CPU, conte de 10 a 25 segundos por fala e por tomada. O resultado fica em `resultados\<execução>\completo\`.
+
+- `dublado.pt-BR.mp4` — a dublagem com o fundo do vídeo, o áudio original em outra faixa e a legenda em português.
+- `painel.html` — cada fala com a voz original, as tomadas e a escolhida.
+- `resumo.json` — quantas falas foram interpretadas, quantas seguiram a fala original, quantas usaram a voz de reserva e quais ficaram sem dublagem.
+
+O MP4 do Dub, com as vozes Kokoro e Piper, continua sendo gerado ao lado, para comparar.
+
+### O que a versão completa junta
+
+| De onde veio | O que faz |
+|---|---|
+| Dub | Transcrição, tradução, separação voz/fundo, quem fala em cada fala |
+| DubExpress | Várias tomadas por fala, escolha da que cabe, limite de 1,08×, painel de escuta |
+| Chatterbox ONNX | Voz com interpretação, em CPU |
+| Novo aqui | Referências de voz automáticas, entonação guiada pela fala original, conferência das palavras de cada tomada, uso do tempo livre, voz de reserva, mixagem com o fundo |
+
+**Vozes sem copiar o ator.** A referência de cada personagem é montada com as falas que o próprio Dub sintetizou para ele (cerca de 8 s). O timbre é o das vozes do Dub. Quem tem menos de 1,2 s de fala usa a referência do personagem que mais falou, com aviso.
+
+**Entonação guiada.** A fala original de cada linha orienta o ritmo e a melodia da primeira tomada; o timbre continua vindo da referência. A segunda tomada sai sem a guia, porque costuma ser mais curta e serve quando a guiada não cabe. Desligue com `--sem-entonacao`. O relatório marca `entonacao_guiada` na tomada escolhida.
+
+**Palavras conferidas.** O sintetizador às vezes troca ou engole palavras: num teste, "minha avó" saiu "minha árvore". Um reconhecedor de fala ouve cada tomada e compara com o roteiro. Em frases de três palavras ou mais, a tomada que não diz o texto perde para a que diz; se nenhuma diz, o programa gera mais uma; se ainda assim nenhuma serve, entra a voz do Dub. Frases de uma ou duas palavras não são julgadas, porque o reconhecedor erra demais nelas. O relatório guarda a nota (`palavras`) e o que foi ouvido (`ouvido`). Desligue com `--sem-conferencia`.
+
+**Encaixe, do mais fiel ao mais tolerante.** O programa para na primeira etapa que serve.
+
+1. A tomada dentro da voz original, até 1,08×.
+2. A mesma, usando o silêncio que sobra depois da fala (até 0,6 s, sem encostar na seguinte).
+3. A voz do Dub para aquela fala, como reserva.
+4. Só então acelerar além de 1,08×, até `--aceleracao-maxima` (padrão 1,2). O painel avisa.
+
+Antes disso, num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha, sem começar a mais de 0,8 s de onde o ator começou. Se nada servir, a fala fica sem dublagem e aparece em `pendentes`: o código de saída é 2 e o MP4 existe.
+
+### Revisar o roteiro antes de gastar tempo com voz
+
+A tradução é a do Dub, fala por fala. É o ponto mais fraco do fluxo automático, e o que mais melhora com uma revisão.
+
+~~~powershell
+$py = ".\.venv-onnx\Scripts\python.exe"
+& $py completo.py "resultados\<execução>\projeto" revisao --revisar
+# edite revisao\roteiro.json: target_text, character_id, estilo
+& $py completo.py "resultados\<execução>\projeto" final --roteiro revisao\roteiro.json --modelo-onnx .dub-portatil\modelos\chatterbox
+~~~
+
+Use `--de` e `--ate` (em segundos) para refazer só um trecho. `--tomadas 3` gera mais opções por fala. `--ajustar-timbre` aplica a equalização por personagem e pede `requirements-timbre.txt`.
+
+### Limites da versão completa
+
+- A tradução automática erra registro, gênero e expressões. Revise o roteiro quando o resultado importar.
+- Quem fala vem do Dub. Uma fala atribuída ao personagem errado sai com a voz errada; corrija `character_id` no roteiro.
+- A entonação guiada não garante a mesma emoção. Ouça no painel.
+- A conferência das palavras é um filtro, não uma aprovação: o reconhecedor também erra, e frases de uma ou duas palavras passam sem julgamento. Ouça no painel.
+- A legenda de tela dos jogos, que dá o texto e o personagem exatos, depende de uma versão do Dub ainda não publicada (branch `legenda-do-jogo` do Dub_Aud_Vid). Com o Dub 0.6.3 o fluxo funciona sem ela.
+- `Dublar.ps1 -Completo` não foi executado em Windows nesta entrega: só o fluxo em Python foi testado, em Linux.
+
 ## Laboratório experimental com Python
 
 O experimento começa com uma tradução pronta. Compare a voz bruta com a versão encaixada e veja o vídeo sem alterar o projeto Dub. O primeiro teste recomendado usa as três primeiras falas de uma adaptação das legendas do seu vídeo de Borderlands. O roteiro de 19 falas é uma hipótese de direção em PT-BR. Confira o sentido no inglês original antes de publicar. O arquivo de vídeo e as vozes não estão incluídos.

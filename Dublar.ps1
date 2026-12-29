@@ -5,6 +5,8 @@ DubExpress portatil para Windows x64. Dubla um video local de EN para PT-BR.
 .EXAMPLE
 .\Dublar.ps1 -Video 'D:\Videos\minha cena.mp4' -TesteSegundos 30
 .EXAMPLE
+.\Dublar.ps1 -Video 'D:\Videos\minha cena.mp4' -TesteSegundos 60 -Completo
+.EXAMPLE
 .\Dublar.ps1 -Preparar -Qualidade medio
 .EXAMPLE
 .\Dublar.ps1 -Video 'D:\Videos\minha cena.mp4' -Offline
@@ -20,6 +22,9 @@ param(
     [ValidateSet('auto','pm_alex','pm_santa','pf_dora')][string]$Voz = 'auto',
     [Parameter(ParameterSetName='Dublar')]
     [ValidateRange(1,600)][int]$TesteSegundos,
+    # Depois do Dub, refaz as vozes com interpretacao (Chatterbox ONNX em CPU),
+    # mixa com o fundo e gera outro MP4. Exige Python 3.12 x64 e cerca de 1,6 GB de modelo.
+    [Parameter(ParameterSetName='Dublar')][switch]$Completo,
     [switch]$Offline
 )
 
@@ -93,6 +98,46 @@ function Executar-Dub([string[]]$Parametros) {
     }
 }
 
+function Obter-Python {
+    # Ambiente proprio do modo completo, dentro da pasta do projeto.
+    $venv = Join-Path $PSScriptRoot '.venv-onnx'
+    $py = Join-Path $venv 'Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $py -PathType Leaf)) {
+        if ($Offline) { throw 'Ambiente Python ausente. Rode uma vez com -Completo e internet.' }
+        if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
+            throw 'Instale o Python 3.12 x64 com o Python Launcher (py) para usar -Completo.'
+        }
+        Write-Host 'Criando o ambiente Python do modo completo...'
+        & py -3.12 -m venv $venv | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel criar o ambiente. Confira se o Python 3.12 x64 esta instalado.' }
+    }
+    # Out-Host: a saida de um programa dentro de uma funcao viraria parte do valor devolvido.
+    & $py -c 'import onnxruntime, tokenizers, numpy, faster_whisper' 2>$null | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        if ($Offline) { throw 'Dependencias ausentes. Rode uma vez com -Completo e internet.' }
+        Write-Host 'Instalando as dependencias do modo completo...'
+        & $py -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot 'requirements-onnx.txt') -r (Join-Path $PSScriptRoot 'requirements-conferencia.txt') | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'A instalacao das dependencias falhou. Veja a mensagem acima.' }
+    }
+    return $py
+}
+
+function Executar-Completo([string]$Projeto, [string]$Destino, [string]$Origem) {
+    $py = Obter-Python
+    $voz = Join-Path $modelos 'chatterbox'
+    $programa = Join-Path $PSScriptRoot 'completo.py'
+    if (-not $Offline) {
+        Write-Host 'Conferindo o modelo de voz e o reconhecedor (2,1 GB na primeira vez)...'
+        & $py $programa --baixar-modelo $voz | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'O modelo de voz nao foi baixado por inteiro. Tente de novo em alguns minutos.' }
+    }
+    Write-Host 'Interpretando as falas. Em CPU, conte varios segundos por fala.'
+    & $py $programa $Projeto $Destino --modelo-onnx $voz --video $Origem | Out-Host
+    # 0 = todas as falas; 2 = alguma ficou sem dublagem (o MP4 existe e o painel mostra qual).
+    if ($LASTEXITCODE -notin 0,2) { throw "O modo completo encerrou com codigo $LASTEXITCODE. Veja a mensagem acima." }
+    return $LASTEXITCODE
+}
+
 function Confirmar-Video([string]$Arquivo) {
     $fluxos = & $probe -v error -show_entries stream=codec_type -of json $Arquivo
     if ($LASTEXITCODE -ne 0) { throw "Nao foi possivel ler o arquivo $Arquivo" }
@@ -104,7 +149,7 @@ function Confirmar-Video([string]$Arquivo) {
 
 # Variaveis somente para esta execucao. Preserva o ambiente do terminal.
 $anterior = @{}
-foreach ($chave in 'DUB_MODELS_DIR','DUB_PROJECTS_FILE','TMP','TEMP','PATH') {
+foreach ($chave in 'DUB_MODELS_DIR','DUB_PROJECTS_FILE','DUB_FFMPEG','PIP_CACHE_DIR','TMP','TEMP','PATH') {
     $anterior[$chave] = [Environment]::GetEnvironmentVariable($chave, 'Process')
 }
 try {
@@ -157,6 +202,21 @@ try {
     Executar-Dub -Parametros $opcoes
     Confirmar-Video $final
     Write-Host "Video gerado: $final" -ForegroundColor Green
+    if ($Completo) {
+        if ($Qualidade -eq 'minimo') {
+            Write-Warning 'O modo completo precisa da voz separada do fundo. Use -Qualidade medio ou alto.'
+        } else {
+            $env:DUB_FFMPEG = $ffmpeg
+            $env:PIP_CACHE_DIR = Join-Path $raiz 'pacotes'
+            $pastaCompleta = Join-Path $saida 'completo'
+            $codigo = Executar-Completo -Projeto $projeto -Destino $pastaCompleta -Origem $entrada
+            $interpretado = Join-Path $pastaCompleta 'dublado.pt-BR.mp4'
+            Confirmar-Video $interpretado
+            Write-Host "Video com voz interpretada: $interpretado" -ForegroundColor Green
+            Write-Host ("Confira as falas: " + (Join-Path $pastaCompleta 'painel.html'))
+            if ($codigo -eq 2) { Write-Warning 'Alguma fala ficou sem dublagem. O painel mostra qual e por que.' }
+        }
+    }
     # O relatorio e opcional. Uma falha na comparacao nao invalida o MP4.
     if ($Qualidade -ne 'minimo' -and (Test-Path -LiteralPath (Join-Path $projeto 'segments.json'))) {
         $ondas = Join-Path $saida 'sincronia.html'

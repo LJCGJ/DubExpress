@@ -107,23 +107,23 @@ def tempo(x, taxa):
     return np.frombuffer(raw, dtype="<f4").copy()
 
 
-def encaixar(x, n, guia=None):
+def encaixar(x, n, guia=None, limite=LIMITE):
     """Retorna uma tomada inteira ou recusa. Nunca corta o fim para fazê-la caber."""
-    if n <= 0 or len(x) > n*LIMITE:
-        raise ValueError("Excede 1,08×. Encurte o texto ou grave outra tomada.")
+    if n <= 0 or len(x) > n*limite:
+        raise ValueError(f"Excede {limite:.2f}×. Encurte o texto ou grave outra tomada.".replace(".", ",", 1))
     taxa = 1.
     y = x.copy()
     if len(x) > n:
         # O atempo não garante uma quantidade exata de amostras.
         # Cada tentativa recomeça do áudio intacto.
         for reserva in (0.008, .025):
-            taxa = min(LIMITE, len(x)/n + reserva)
+            taxa = min(limite, len(x)/n + reserva)
             y = tempo(x, taxa)
             if len(y) <= n:
                 break
         if len(y) > n:
             raise ValueError("Resultado do atempo longo demais. Regrave ou adapte a fala.")
-        if len(y) < len(x)/LIMITE - 1 or not blocos(y):
+        if len(y) < len(x)/limite - 1 or not blocos(y):
             raise ValueError("Duração efetiva fora da tolerância. Tente outra tomada.")
     y = dinamica(y, guia)
     m = min(72, len(y)//2)
@@ -134,14 +134,19 @@ def encaixar(x, n, guia=None):
     return y, taxa
 
 
-def posicionar(x, n, guia=None):
+def posicionar(x, n, guia=None, limite=LIMITE, ate_o_fim=False):
+    """`ate_o_fim` deixa a fala usar o silêncio que sobra na janela depois da voz da guia."""
     src = blocos(x, pausa=24)
     alvo = blocos(guia, pausa=24) if guia is not None else []
     avisos = []
     if guia is not None and not alvo:
         avisos.append("Guia sem voz detectável")
     a, b = (alvo[0][0], alvo[-1][1]) if alvo else (0, n)
-    if len(src) == len(alvo) and len(src) > 1:
+    if ate_o_fim and alvo and n > b:
+        b = n
+        avisos.append("Usa o silêncio depois da fala original.")
+        pares = [((0, len(x)), (a, b))]
+    elif len(src) == len(alvo) and len(src) > 1:
         pares = list(zip(src, alvo))
     else:
         if alvo and len(src) != len(alvo):
@@ -151,7 +156,7 @@ def posicionar(x, n, guia=None):
     usadas, inicios, fins = [], [], []
     for (u, v), (i, j) in pares:
         ref = guia[i:j] if alvo else None
-        y, taxa = encaixar(x[u:v], j-i, ref)
+        y, taxa = encaixar(x[u:v], j-i, ref, limite)
         # Distribua uma pequena parte da sobra sem atrasar outras falas.
         # A folga original continua sendo usada para comparar tomadas.
         folga = j - i - len(y)

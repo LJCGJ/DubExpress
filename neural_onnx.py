@@ -73,10 +73,22 @@ class NeuralOnnx:
             cache = dict(zip(cache, novos, strict=True))
         raise ValueError("A geração não terminou. Divida a fala ou troque a referência.")
 
-    def gerar(self, texto, ref, expressao, destino, seed):
+    def _entonacao(self, audio):
+        """Condição de fala tirada de um áudio em memória. Só orienta o ritmo e a melodia."""
+        x = np.asarray(audio, "f")
+        pico = np.max(np.abs(x), initial=0)
+        if not 1 * SR <= len(x) <= 15 * SR or pico < .001:
+            return None
+        return self.encoder.run(None, {"audio_values": (x * (.75 / pico))[None].astype("f")})[0]
+
+    def gerar(self, texto, ref, expressao, destino, seed, estilo=None):
+        """`estilo` é um trecho de fala que guia a entonação. O timbre vem sempre de `ref`."""
         if not ref:
             raise ValueError("Chatterbox ONNX exige uma referência por personagem.")
         cond, prefixo, identidade, contexto = self.referencia(ref)
+        guiada = self._entonacao(estilo) if estilo is not None else None
+        if guiada is not None:
+            cond = guiada
         tokens = self._tokens(texto, cond, expressao, seed)
         dados = {"speech_tokens": np.concatenate((prefixo, tokens), axis=1),
                  "speaker_embeddings": identidade, "speaker_features": contexto}

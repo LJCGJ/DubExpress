@@ -1,0 +1,39 @@
+name: Modo completo
+on:
+  push:
+    branches: [main, versao-completa]
+    paths: ['*.py', 'Dublar.ps1', 'requirements-*.txt', '.github/workflows/completo.yml']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pip install -r requirements-onnx.txt -r requirements-timbre.txt
+      - run: python -m unittest -v
+
+  powershell:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dublar.ps1 sem erro de sintaxe no Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $erros = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\Dublar.ps1", [ref]$null, [ref]$erros)
+          if ($erros) { $erros | ForEach-Object { Write-Host $_ }; exit 1 }
+          Write-Host 'Sintaxe em ordem.'

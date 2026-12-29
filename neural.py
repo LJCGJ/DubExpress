@@ -18,7 +18,8 @@ class Neural:
             dispositivo = "cuda" if torch.cuda.is_available() else "cpu"
         self.model = ChatterboxMultilingualTTS.from_pretrained(device=dispositivo)
 
-    def gerar(self, texto, ref, expressao, destino, seed):
+    def gerar(self, texto, ref, expressao, destino, seed, estilo=None):
+        # `estilo` existe só no adaptador ONNX. Aqui a referência já define a leitura.
         self.torch.manual_seed(seed)
         if not ref and getattr(self, "usou_ref", False):
             raise ValueError("Defina uma voz para todos os personagens desta sessão.")

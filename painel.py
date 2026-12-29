@@ -31,8 +31,12 @@ def publicar(linhas, pasta, quant):
             dados += (f' &nbsp; · &nbsp; diferença para a guia no início {r["desvio_inicio_ms"]:+d} ms'
                       f' e no fim {r["desvio_fim_ms"]:+d} ms')
         if r["audio"] and "expressao_solicitada" in r:
-            dados += (f' &nbsp; · &nbsp; tomada {escape(r["tomada"])}'
-                      f' &nbsp; · &nbsp; intensidade aplicada {r["expressao"]:.2f}')
+            dados += f' &nbsp; · &nbsp; tomada {escape(r["tomada"])}'
+            # A voz de reserva não passou pelo motor: não tem intensidade.
+            if "expressao" in r:
+                dados += f' &nbsp; · &nbsp; intensidade aplicada {r["expressao"]:.2f}'
+            if r.get("entonacao_guiada"):
+                dados += ' &nbsp; · &nbsp; entonação guiada pela fala original'
         midia = "".join(audio(f"trechos/{i}_{s}.wav", t) for s,t in [
             ("guia","Voz original"), ("antes","Tomada sem ajuste"), ("depois","Dentro da janela")])
         if (pasta/"trechos"/f"{i}_t1.wav").exists():

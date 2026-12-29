@@ -1,0 +1,424 @@
+"""DubExpress completo. Do projeto do Dub ao MP4 final, com voz interpretada.
+
+Junta as peças que já existem, sem refazer nenhuma:
+
+1. o **Dub** (CLI) já transcreveu, traduziu, separou a voz do fundo e disse quem
+   fala. A pasta do projeto dele é a entrada daqui;
+2. o projeto vira um **roteiro** que dá para revisar antes de gastar tempo com voz;
+3. cada personagem ganha uma **referência de voz** tirada das falas que o próprio
+   Dub sintetizou para ele. Nenhuma gravação do ator do vídeo vira timbre;
+4. o **Chatterbox ONNX** interpreta cada fala. A fala original só orienta o ritmo
+   e a melodia; quando a tomada não cabe, entra a voz do Dub como reserva;
+5. a voz é **mixada com o fundo** que o Dub separou e sai um MP4 com a dublagem,
+   o áudio original em outra faixa e a legenda em português.
+
+Nada é escrito na pasta do projeto do Dub.
+"""
+import argparse
+import conferir
+import hashlib
+import json
+import re
+import sys
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+from dub import executar, json_gravar, json_ler
+from motor import LIMITE, SR, blocos, ff, ler, rms, salvar
+
+REVISAO = "452d3f434aa592098f1eedac9099f33642ab2da5"
+ORIGEM = f"https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/{REVISAO}/"
+# SHA-256 de cada arquivo nessa revisão. Baixar errado é comum (o site devolve um
+# texto de erro quando limita o acesso), por isso todo arquivo é conferido.
+MODELO = {
+    "tokenizer.json": "29d48c4a178f6af3ad5130097c34744639e9294847b38a7b912c8c68027cb819",
+    "onnx/speech_encoder.onnx": "8f1c8a0f89b77bf9cd5dd8f2e034eb2c79dc00fe70d41196b28c257643b00ccb",
+    "onnx/speech_encoder.onnx_data": "92f8f290fc9720e169bc2412c507209e20b03f6564bc3243739e25c56f7dfb8f",
+    "onnx/embed_tokens.onnx": "f785819ca4f6271262d5bb8971d62796c3a909e3b031982c113dbe83a4c3b854",
+    "onnx/embed_tokens.onnx_data": "2a15f7dd73b2ee47f6edf87740324011594b5a528ed6471ae55e327ed6cad68c",
+    "onnx/language_model_q4.onnx": "7f8cdca83b2493536cbf3acf421199808a3d68736f55f4eabd20ef8a99da4313",
+    "onnx/language_model_q4.onnx_data": "e79ab8784122a501718868b9631ff46e151c552d9b24e50f25d721f375e3526c",
+    "onnx/conditional_decoder.onnx": "1656d0d31332bae1854839959a3139300ebb67c178651dfa3f8c5fbfa5351351",
+    "onnx/conditional_decoder.onnx_data": "51d58345a272747665ec9d5bb61e01835258a940e321a288582ac4c18cf01b5a",
+}
+# Quanto a janela de uma fala pode avançar sobre o silêncio que vem depois dela.
+FOLGA = .6
+# Distância mínima até a fala seguinte.
+RESPIRO = .08
+# Uma referência de voz precisa de 1 a 15 s. Perto de 8 s o timbre fica estável.
+REFERENCIA = (1.2, 8.)
+
+
+def soma(caminho):
+    h = hashlib.sha256()
+    with open(caminho, "rb") as f:
+        for bloco in iter(lambda: f.read(1 << 20), b""):
+            h.update(bloco)
+    return h.hexdigest()
+
+
+def baixar_modelo(pasta, obter=urllib.request.urlretrieve, origem=ORIGEM, arquivos=None):
+    """Baixa só o que falta ou está corrompido. Devolve os nomes baixados."""
+    pasta = Path(pasta)
+    baixados = []
+    for nome, esperado in (arquivos or MODELO).items():
+        destino = pasta / nome
+        if destino.is_file() and soma(destino) == esperado:
+            continue
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        parcial = destino.with_name(destino.name + ".baixando")
+        print(f"Baixando {nome}…", flush=True)
+        obter(origem + nome, parcial)
+        if soma(parcial) != esperado:
+            parcial.unlink()
+            raise ValueError(f"{nome} veio diferente do esperado. Tente de novo em alguns minutos: "
+                             "o Hugging Face limita downloads seguidos.")
+        parcial.replace(destino)
+        baixados.append(nome)
+    return baixados
+
+
+def modelo_pronto(pasta):
+    return all((Path(pasta) / nome).is_file() for nome in MODELO)
+
+
+def identificador(nome, usados):
+    """Nome de personagem que serve de chave e de nome de arquivo."""
+    base = re.sub(r"[^\w-]+", "_", nome.strip(), flags=re.ASCII).strip("_") or "PERSONAGEM"
+    final, n = base, 2
+    while final in usados:
+        final, n = f"{base}_{n}", n + 1
+    usados.add(final)
+    return final
+
+
+def ler_projeto(projeto):
+    projeto = Path(projeto).resolve()
+    for nome in ("project.json", "segments.json"):
+        if not (projeto / nome).is_file():
+            raise ValueError(f"Não é um projeto do Dub: falta {nome} em {projeto}")
+    meta = json_ler(projeto / "project.json")
+    falas = sorted(json_ler(projeto / "segments.json"), key=lambda s: s["start"])
+    nomes = {}
+    arquivo = projeto / "characters.json"
+    if arquivo.is_file():
+        usados = set()
+        for c in json_ler(arquivo):
+            nomes[c["character_id"]] = identificador(c.get("name") or c["character_id"], usados)
+    return projeto, meta, falas, nomes
+
+
+def cache_da_fala(projeto, fala):
+    h = fala.get("audio_hash") or ""
+    p = projeto / "audio_cache" / f"{h}.wav"
+    return p if re.fullmatch(r"[\w-]+", h) and not fala.get("pending_audio") and p.is_file() else None
+
+
+def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
+    """As falas do Dub no formato do DubExpress, com a janela esticada sobre o silêncio."""
+    linhas = []
+    for f in falas:
+        if f.get("kind") == "singing" or not (f.get("target_text") or "").strip():
+            continue
+        if (de is not None and f["end"] <= de) or (ate is not None and f["start"] >= ate):
+            continue
+        linha = dict(segment_id=f["segment_id"],
+                     character_id=nomes.get(f.get("character_id"), f.get("character_id") or "NARRADOR"),
+                     start=float(f["start"]), end=float(f["end"]),
+                     source_text=f.get("source_text", ""), target_text=f["target_text"].strip(),
+                     estilo="auto")
+        if f.get("overlapped"):
+            linha["overlapped"] = True
+        if f.get("speaker_status") in ("unknown", "uncertain") and not f.get("reviewed"):
+            linha.update(speaker_status=f["speaker_status"], reviewed=False)
+        reserva = cache_da_fala(projeto, f)
+        if reserva:
+            linha["audio_reserva"] = str(reserva)
+        linhas.append(linha)
+    # 1. Tempo que sobra na vizinha colada vai para quem não cabe.
+    redistribuir(linhas)
+    # 2. Depois, cada fala avança sobre o silêncio que vier depois dela.
+    for atual, seguinte in zip(linhas, linhas[1:] + [None]):
+        teto = atual["end"] + FOLGA
+        if seguinte is not None:
+            teto = min(teto, seguinte["start"] - RESPIRO)
+        if teto > atual["end"]:
+            atual["end"] = round(teto, 3)
+    return linhas
+
+
+def necessidade(linha):
+    """Segundos que a fala deve ocupar em ritmo natural: a voz do Dub mede, o texto estima."""
+    p = linha.get("audio_reserva")
+    if p:
+        b = blocos(ler(p), margem=3)
+        if b:
+            return (b[-1][1] - b[0][0]) / SR
+    return .07 * len(linha["target_text"]) + .2
+
+
+def redistribuir(linhas, precisa=necessidade, desvio=.8, varreduras=4):
+    """Num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha.
+
+    Em português a fala costuma sair mais longa que a original, e num bate-boca
+    as janelas vêm coladas. Só se mexe na fronteira entre duas falas vizinhas
+    (até 0,25 s de distância), só com tempo que sobra de verdade na outra, e
+    nenhuma fala começa a mais de `desvio` s de onde o ator começou. A fala
+    cuja janela mudou guarda o horário original em guia_inicio/guia_fim: ele
+    continua valendo para a entonação. Devolve quantas falas mudaram.
+    """
+    pede = [precisa(l) for l in linhas]
+    origem = [(l["start"], l["end"]) for l in linhas]
+    for _ in range(varreduras):
+        mexeu = False
+        for i in range(len(linhas) - 1):
+            a, b = linhas[i], linhas[i + 1]
+            if b["start"] - a["end"] > .25 or a.get("overlapped") or b.get("overlapped"):
+                continue
+            falta_a = pede[i] - (a["end"] - a["start"])
+            falta_b = pede[i + 1] - (b["end"] - b["start"])
+            if falta_a > .02 and falta_b < -.02:
+                # A fronteira vai para depois: a seguinte começa mais tarde.
+                d = min(falta_a, -falta_b, origem[i + 1][0] + desvio - b["start"])
+            elif falta_b > .02 and falta_a < -.02:
+                # A fronteira vem para antes: a seguinte começa mais cedo.
+                d = -min(falta_b, -falta_a, b["start"] - (origem[i + 1][0] - desvio))
+            else:
+                continue
+            if abs(d) < .02:
+                continue
+            a["end"] = round(a["end"] + d, 3)
+            b["start"] = round(b["start"] + d, 3)
+            mexeu = True
+        if not mexeu:
+            break
+    mudou = 0
+    for l, (ini, fim) in zip(linhas, origem):
+        if abs(l["start"] - ini) > .001 or abs(l["end"] - fim) > .001:
+            l.update(guia_inicio=ini, guia_fim=fim)
+            mudou += 1
+    return mudou
+
+
+def montar_referencias(linhas, pasta):
+    """Uma gravação por personagem, feita das falas que o Dub sintetizou para ele.
+
+    Junta as falas mais longas até dar perto de 8 s. Quem não tem 1,2 s de áudio
+    próprio fica com a referência do personagem que mais falou, com aviso.
+    """
+    pasta.mkdir(parents=True, exist_ok=True)
+    por_personagem = {}
+    for l in linhas:
+        if l.get("audio_reserva"):
+            por_personagem.setdefault(l["character_id"], []).append(Path(l["audio_reserva"]))
+    mapa, duracao, avisos = {}, {}, []
+    for c, arquivos in por_personagem.items():
+        audios = sorted((ler(p) for p in arquivos), key=len, reverse=True)
+        partes, total = [], 0
+        for x in audios:
+            b = blocos(x, margem=3)
+            if not b:
+                continue
+            partes += [x[b[0][0]:b[-1][1]], np.zeros(round(.18 * SR), "f")]
+            total += b[-1][1] - b[0][0]
+            if total >= REFERENCIA[1] * SR:
+                break
+        if total < REFERENCIA[0] * SR:
+            continue
+        x = np.concatenate(partes)[:round(14 * SR)]
+        salvar(pasta / f"{c}.wav", x * (.8 / max(.001, float(np.max(np.abs(x))))))
+        mapa[c] = f"vozes/{c}.wav"
+        duracao[c] = total
+    if not mapa:
+        raise ValueError("O projeto não tem áudio do Dub para servir de referência de voz. "
+                         "Rode o Dub até o fim antes.")
+    principal = max(duracao, key=duracao.get)
+    for c in {l["character_id"] for l in linhas} - set(mapa):
+        mapa[c] = mapa[principal]
+        avisos.append(f"{c} tem pouca fala: usa a voz de {principal}.")
+    return mapa, avisos
+
+
+def legenda(linhas, relatorio, destino):
+    def marca(t):
+        ms = round(max(0., t) * 1000)
+        return f"{ms//3600000:02}:{ms//60000%60:02}:{ms//1000%60:02},{ms%1000:03}"
+    com_audio = {r["id"] for r in relatorio if r["audio"]}
+    blocos_srt = [f"{n}\n{marca(l['start'])} --> {marca(l['end'])}\n{l['target_text']}\n"
+                  for n, l in enumerate((l for l in linhas if l["segment_id"] in com_audio), 1)]
+    destino.write_text("\n".join(blocos_srt), encoding="utf-8")
+
+
+def nivel_da_voz(voz, guia):
+    """Ganho que deixa a dublagem no volume médio da voz original, entre -6 e +12 dB."""
+    def falado(x):
+        b = blocos(x)
+        return rms(np.concatenate([x[i:j] for i, j in b])) if b else 0.
+    a, b = falado(guia), falado(voz)
+    return float(np.clip(a / b, .5, 4.)) if a > 1e-4 and b > 1e-4 else 1.
+
+
+def mixar(pasta, fundo, guia, video, linhas, relatorio):
+    """Voz + fundo do jogo. Com vídeo, sai o MP4 final; sem, só o áudio."""
+    voz = ler(pasta / "previa.wav")
+    ganho = nivel_da_voz(voz, guia) if guia is not None else 1.
+    mixagem = pasta / "dublagem.wav"
+    filtro = (f"[0:a]aresample=44100,volume={ganho:.4f},pan=stereo|c0=c0|c1=c0[v];"
+              "[1:a]aresample=44100,aformat=channel_layouts=stereo[f];"
+              "[f][v]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[m]")
+    ff("-i", pasta / "previa.wav", "-i", fundo, "-filter_complex", filtro,
+       "-map", "[m]", "-c:a", "pcm_s16le", mixagem)
+    legenda(linhas, relatorio, pasta / "dublado.pt-BR.srt")
+    if video is None:
+        return mixagem
+    final = pasta / "dublado.pt-BR.mp4"
+    ff("-i", video, "-i", mixagem, "-i", pasta / "dublado.pt-BR.srt",
+       "-map", "0:v:0", "-map", "1:a:0", "-map", "0:a:0?", "-map", "2:s:0",
+       "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-c:s", "mov_text",
+       "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:s:0", "0",
+       "-metadata:s:a:0", "language=por", "-metadata:s:a:0", "title=Português • voz sintética (IA)",
+       "-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=Áudio original",
+       "-metadata:s:s:0", "language=por", "-shortest", final)
+    return final
+
+
+def resumo(relatorio, avisos_voz):
+    falas = [r for r in relatorio if r["audio"]]
+    def tem(r, trecho):
+        return any(trecho in a for a in r["avisos"])
+    return dict(
+        falas=len(relatorio), dubladas=len(falas),
+        pendentes=[r["id"] for r in relatorio if not r["audio"]],
+        interpretadas=sum(1 for r in falas if not tem(r, "Voz de reserva")),
+        entonacao_guiada=sum(1 for r in falas if r.get("entonacao_guiada")),
+        voz_de_reserva=sum(1 for r in falas if tem(r, "Voz de reserva")),
+        usam_silencio=sum(1 for r in falas if tem(r, "Usa o silêncio")),
+        aceleradas_alem_de_1_08=sum(1 for r in falas if r.get("taxa", 1) > LIMITE + .001),
+        maior_aceleracao=max((r.get("taxa", 1) for r in falas), default=1),
+        palavras_conferidas=sum(1 for r in falas if "palavras" in r),
+        palavras_em_duvida=[r["id"] for r in falas if tem(r, "O reconhecedor ouviu")],
+        avisos_de_voz=avisos_voz)
+
+
+def conferencia(a):
+    """Pasta do reconhecedor, se ele estiver instalado e não tiver sido dispensado."""
+    if a.sem_conferencia:
+        return None
+    pasta = a.reconhecedor or Path(a.modelo_onnx).parent / "whisper-small"
+    pronto = all((pasta / n).is_file() for n in conferir.ARQUIVOS)
+    try:
+        import faster_whisper  # noqa: F401
+    except ImportError:
+        pronto = False
+    if not pronto:
+        if a.reconhecedor:
+            raise ValueError(f"Reconhecedor ausente em {pasta}, ou falta requirements-conferencia.txt.")
+        print("Aviso: sem o reconhecedor, as palavras das tomadas não são conferidas. "
+              "Instale requirements-conferencia.txt e rode: python completo.py --baixar-modelo")
+        return None
+    return pasta
+
+
+def rodar(a):
+    projeto, meta, falas, nomes = ler_projeto(a.projeto)
+    pasta = a.saida.resolve()
+    if pasta.is_relative_to(projeto):
+        raise ValueError("Escolha uma pasta de saída fora do projeto do Dub.")
+    fundo = projeto / (meta.get("background_path") or "")
+    guia = projeto / (meta.get("voice_path") or "")
+    if not (meta.get("separated") and fundo.is_file() and guia.is_file()):
+        raise ValueError("O projeto não tem a voz separada do fundo. Rode o Dub no nível médio ou alto.")
+
+    if a.roteiro:
+        # Roteiro já revisado. As vozes ficam ao lado dele, de uma execução anterior.
+        linhas = json_ler(a.roteiro.resolve())
+        vozes = a.roteiro.resolve().parent / "vozes.json"
+        if not vozes.is_file():
+            raise ValueError(f"Falta vozes.json ao lado de {a.roteiro}. Gere os dois com --revisar.")
+        avisos_voz = []
+    else:
+        preparo = pasta.with_name(pasta.name + ".roteiro") if not a.revisar else pasta
+        if preparo.exists():
+            raise ValueError(f"A pasta {preparo} já existe. Use um nome novo.")
+        linhas = montar_roteiro(projeto, falas, nomes, a.de, a.ate)
+        if not linhas:
+            raise ValueError("Nenhuma fala para dublar nesse trecho.")
+        preparo.mkdir(parents=True)
+        # A voz de cada personagem sai de todas as falas dele, não só do trecho pedido.
+        todas = montar_roteiro(projeto, falas, nomes)
+        mapa, avisos_voz = montar_referencias(todas, preparo / "vozes")
+        presentes = {l["character_id"] for l in linhas}
+        mapa = {c: v for c, v in mapa.items() if c in presentes}
+        avisos_voz = [a for a in avisos_voz if a.split(" ", 1)[0] in presentes]
+        vozes = preparo / "vozes.json"
+        json_gravar(vozes, mapa)
+        json_gravar(preparo / "roteiro.json", linhas)
+        for aviso in avisos_voz:
+            print("Aviso:", aviso)
+        if a.revisar:
+            print(f"{len(linhas)} falas em {preparo/'roteiro.json'}\n"
+                  "Revise o texto (target_text), o personagem (character_id) e, se quiser, o estilo.\n"
+                  f"Depois: python completo.py \"{projeto}\" NOVA_PASTA --roteiro \"{preparo/'roteiro.json'}\"")
+            return 0
+        a.roteiro = preparo / "roteiro.json"
+
+    if not modelo_pronto(a.modelo_onnx):
+        raise ValueError(f"Modelo de voz ausente em {a.modelo_onnx}. Rode: python completo.py --baixar-modelo")
+    codigo = executar(SimpleNamespace(
+        fonte=a.roteiro, saida=pasta, neural=True, roteiro=False, wavs=None, limite=None,
+        video=None, guia=guia, vozes=vozes, autorizo_vozes=True, tomadas=a.tomadas,
+        ajustar_timbre=a.ajustar_timbre, modelo_onnx=a.modelo_onnx, device="cpu",
+        entonacao=not a.sem_entonacao, aceleracao_maxima=a.aceleracao_maxima,
+        conferir=conferencia(a)))
+    relatorio = json_ler(pasta / "relatorio.json")
+    linhas = json_ler(pasta / "roteiro.json")
+    if not any(r["audio"] for r in relatorio):
+        raise ValueError("Nenhuma fala coube. Veja o painel e revise o roteiro.")
+    video = a.video or (Path(meta["video"]) if meta.get("video") and Path(meta["video"]).is_file() else None)
+    final = mixar(pasta, fundo, ler(guia), video, linhas, relatorio)
+    dados = resumo(relatorio, avisos_voz)
+    json_gravar(pasta / "resumo.json", dados)
+    print(f"{dados['dubladas']}/{dados['falas']} falas dubladas, {dados['interpretadas']} interpretadas "
+          f"({dados['entonacao_guiada']} seguindo a fala original), {dados['voz_de_reserva']} com a voz de reserva.")
+    if dados["pendentes"]:
+        print("Sem dublagem:", ", ".join(dados["pendentes"]))
+    print("Resultado:", final)
+    return codigo
+
+
+def parser():
+    p = argparse.ArgumentParser(description="Do projeto do Dub ao MP4 final, com voz interpretada.")
+    p.add_argument("projeto", type=Path, help="Pasta do projeto do Dub (project.json, segments.json)")
+    p.add_argument("saida", type=Path, help="Pasta nova para o resultado")
+    p.add_argument("--video", type=Path, help="Vídeo de origem, se o do projeto mudou de lugar")
+    p.add_argument("--modelo-onnx", type=Path, default=Path(__file__).resolve().parent / "modelos" / "chatterbox")
+    p.add_argument("--revisar", action="store_true", help="Só gera roteiro.json e as vozes, para conferir antes")
+    p.add_argument("--roteiro", type=Path, help="Roteiro revisado, gerado antes com --revisar")
+    p.add_argument("--tomadas", type=int, choices=[1, 2, 3], default=2)
+    p.add_argument("--aceleracao-maxima", type=float, default=1.2, metavar="X",
+                   help="Último recurso quando nada cabe em 1,08× (padrão 1.2)")
+    p.add_argument("--sem-entonacao", action="store_true", help="Não usar a fala original como guia de entonação")
+    p.add_argument("--reconhecedor", type=Path, help="Pasta do reconhecedor (padrão: whisper-small ao lado do modelo de voz)")
+    p.add_argument("--sem-conferencia", action="store_true", help="Não conferir as palavras de cada tomada")
+    p.add_argument("--ajustar-timbre", action="store_true", help="Equalização por personagem (requirements-timbre.txt)")
+    p.add_argument("--de", type=float, metavar="S", help="Só as falas a partir deste segundo")
+    p.add_argument("--ate", type=float, metavar="S", help="Só as falas até este segundo")
+    return p
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:2] == ["--baixar-modelo"]:
+            destino = Path(sys.argv[2]) if len(sys.argv) > 2 else parser().get_default("modelo_onnx")
+            novos = baixar_modelo(destino)
+            print(f"Modelo pronto em {destino} ({len(novos)} arquivo(s) baixado(s)).")
+            ouvinte = destino.parent / "whisper-small"
+            novos = baixar_modelo(ouvinte, origem=conferir.ORIGEM, arquivos=conferir.ARQUIVOS)
+            print(f"Reconhecedor pronto em {ouvinte} ({len(novos)} arquivo(s) baixado(s)).")
+        else:
+            sys.exit(rodar(parser().parse_args()))
+    except (ValueError, KeyError, RuntimeError, OSError, ImportError) as e:
+        sys.exit(f"DubExpress: {e}")
