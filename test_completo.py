@@ -92,9 +92,9 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual(nomes, {"C1": "Lucia", "C2": "Seu_Z"})
         linhas = completo.montar_roteiro(self.projeto, falas, nomes)
         self.assertEqual([l["character_id"] for l in linhas], ["Lucia", "Seu_Z", "Lucia"])
-        # 1 s de silêncio depois da primeira: avança os 0,6 s permitidos.
-        self.assertAlmostEqual(linhas[0]["end"], 2.6)
-        self.assertAlmostEqual(linhas[2]["end"], 6.8)
+        # 1 s de silêncio depois da primeira: avança os 0,3 s permitidos.
+        self.assertAlmostEqual(linhas[0]["end"], 2.3)
+        self.assertAlmostEqual(linhas[2]["end"], 6.5)
         self.assertTrue(all(Path(l["audio_reserva"]).is_file() for l in linhas))
         # Colada na seguinte: para 0,08 s antes dela.
         falas[1]["start"] = 2.3
@@ -160,14 +160,23 @@ class ProjetoFalso(unittest.TestCase):
                            2 * motor.rms(mix[round(7.2*motor.SR):round(7.8*motor.SR)]))
         self.assertGreater(motor.rms(mix[round(7.2*motor.SR):round(7.8*motor.SR)]), .01)
         srt = (saida / "dublado.pt-BR.srt").read_text(encoding="utf-8")
-        self.assertIn("00:00:01,000 --> 00:00:02,600\nTudo bem?", srt)
+        self.assertIn("00:00:01,000 --> 00:00:02,300\nTudo bem?", srt)
         # O projeto do Dub fica como estava.
         self.assertEqual(sorted(p.name for p in self.projeto.iterdir()),
                          ["audio_cache", "characters.json", "fundo.wav", "project.json", "segments.json", "voz.wav"])
 
-    def test_fala_longa_usa_o_silencio_antes_de_qualquer_outra_saida(self):
-        # 1,5 s de fala para 1 s de voz original, com 0,6 s de silêncio depois: cabe sem acelerar.
-        codigo, saida, _ = self.rodar("--tomadas", 1, tomada=lambda t: som(1500))
+    def test_fala_um_pouco_longa_acelera_para_terminar_com_a_boca(self):
+        # 1,15 s de fala para 1 s de voz original: acelera a 1,15× e termina junto com o ator,
+        # em vez de avançar sobre o silêncio em velocidade normal.
+        codigo, saida, _ = self.rodar("--tomadas", 1, tomada=lambda t: som(1150))
+        self.assertEqual(codigo, 0)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))
+        self.assertFalse(any("Usa o silêncio" in a for x in r for a in x["avisos"]))
+        self.assertTrue(all(1.1 < x["taxa"] <= 1.2 for x in r))
+
+    def test_fala_longa_so_entao_usa_o_silencio(self):
+        # 1,25 s não cabem em 1 s nem a 1,2×. Com os 0,3 s de silêncio depois, cabem sem acelerar.
+        codigo, saida, _ = self.rodar("--tomadas", 1, tomada=lambda t: som(1250))
         self.assertEqual(codigo, 0)
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))
         self.assertTrue(all(any("Usa o silêncio" in a for a in x["avisos"]) for x in r))

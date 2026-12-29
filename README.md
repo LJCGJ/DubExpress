@@ -71,14 +71,14 @@ A voz do Dub não entra de reserva quando as vozes são as do vídeo: trocaria d
 
 **Palavras conferidas.** O sintetizador às vezes troca ou engole palavras: num teste, "minha avó" saiu "minha árvore". Um reconhecedor de fala ouve cada tomada e compara com o roteiro. Em frases de três palavras ou mais, a tomada que não diz o texto perde para a que diz; se nenhuma diz, o programa gera mais uma; se ainda assim nenhuma serve, entra a voz do Dub. Frases de uma ou duas palavras não são julgadas, porque o reconhecedor erra demais nelas. O relatório guarda a nota (`palavras`) e o que foi ouvido (`ouvido`). Desligue com `--sem-conferencia`.
 
-**Encaixe, do mais fiel ao mais tolerante.** O programa para na primeira etapa que serve.
+**Encaixe: a boca do ator vem primeiro.** O programa para na primeira etapa que serve.
 
 1. A tomada dentro da voz original, até 1,08×.
-2. A mesma, usando o silêncio que sobra depois da fala (até 0,6 s, sem encostar na seguinte).
-3. A voz do Dub para aquela fala, como reserva.
-4. Só então acelerar além de 1,08×, até `--aceleracao-maxima` (padrão 1,2). O painel avisa.
+2. A mesma, acelerada até `--aceleracao-maxima` (padrão 1,2), ainda terminando junto com o ator. O painel avisa.
+3. Só então usando o silêncio depois da fala (até 0,3 s, sem encostar na seguinte), até 1,08× e depois até o teto.
+4. Com `--vozes-do-dub`, a voz do Dub para aquela fala, como reserva.
 
-Antes disso, num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha, sem começar a mais de 0,8 s de onde o ator começou. Se nada servir, a fala fica sem dublagem e aparece em `pendentes`: o código de saída é 2 e o MP4 existe.
+Em cada etapa, a tomada que segue a fala original e diz o texto tem a vez. Antes disso, num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha, sem começar a mais de 0,8 s de onde o ator começou. Se nada servir, a fala fica sem dublagem e aparece em `pendentes`: o código de saída é 2 e o MP4 existe.
 
 ### Revisar o roteiro antes de gastar tempo com voz
 

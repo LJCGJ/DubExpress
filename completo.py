@@ -45,7 +45,7 @@ MODELO = {
     "onnx/conditional_decoder.onnx_data": "51d58345a272747665ec9d5bb61e01835258a940e321a288582ac4c18cf01b5a",
 }
 # Quanto a janela de uma fala pode avançar sobre o silêncio que vem depois dela.
-FOLGA = .6
+FOLGA = .3
 # Distância mínima até a fala seguinte.
 RESPIRO = .08
 # Uma referência de voz precisa de 1 a 15 s. Perto de 8 s o timbre fica estável.

@@ -176,24 +176,26 @@ def escolher(opcoes, n, guia, limite=LIMITE, ate_o_fim=False):
     return min(resultados, key=lambda item: item[0])
 
 
-def escolher_com_folga(opcoes, reserva, n, guia, teto):
+def escolher_com_folga(opcoes, reserva, n, guia, teto, so_na_boca=False):
     """Do encaixe mais fiel ao mais tolerante. Para na primeira etapa que serve.
 
+    A sincronia com a boca vem antes da velocidade natural:
     1. tomadas dentro da voz da guia, até 1,08×;
-    2. as mesmas, usando o silêncio que sobra na janela;
-    3. a voz de reserva, nas duas formas;
-    4. se `teto` passar de 1,08×, tudo de novo até esse limite.
-    Devolve também os avisos da etapa usada.
+    2. as mesmas, aceleradas até `teto`, ainda dentro da voz da guia;
+    3. usando o silêncio que sobra na janela, até 1,08× e depois até `teto`;
+    4. a voz de reserva, do mesmo jeito.
+    Com `so_na_boca`, param nas etapas 1 e 2. Devolve também os avisos da etapa usada.
     """
-    etapas = [(opcoes, LIMITE, False, None), (opcoes, LIMITE, True, None)]
-    if reserva:
-        etapas += [(reserva, LIMITE, False, "Voz de reserva. A interpretada não coube."),
-                   (reserva, LIMITE, True, "Voz de reserva. A interpretada não coube.")]
-    if teto > LIMITE:
-        aviso = f"Acelerada além de 1,08× (até {teto:.2f}×).".replace(".", ",", 2).replace(",)", ".)")
-        etapas.append((opcoes, teto, True, aviso))
+    rapida = f"Acelerada além de 1,08× (até {teto:.2f}×).".replace(".", ",", 2).replace(",)", ".)")
+    velocidades = [(LIMITE, None)] + ([(teto, rapida)] if teto > LIMITE else [])
+    etapas = [(opcoes, limite, False, aviso) for limite, aviso in velocidades]
+    if not so_na_boca:
+        etapas += [(opcoes, limite, True, aviso) for limite, aviso in velocidades]
         if reserva:
-            etapas.append((reserva, teto, True, "Voz de reserva, acelerada além de 1,08×."))
+            etapas += [(reserva, LIMITE, False, "Voz de reserva. A interpretada não coube."),
+                       (reserva, LIMITE, True, "Voz de reserva. A interpretada não coube.")]
+            if teto > LIMITE:
+                etapas.append((reserva, teto, True, "Voz de reserva, acelerada além de 1,08×."))
     erro = None
     for lista, limite, ate_o_fim, aviso in etapas:
         if not lista:
@@ -224,6 +226,14 @@ def escolher_pelas_palavras(opcoes, reserva, notas, julgavel, n, guia, teto, pre
     limpas = [o for o in certas if notas.get(o[0], 0) >= LIMPA]
     # As que seguem a fala original têm a vez, desde que digam o texto.
     primeiras = [o for o in (limpas if notas else certas) if o[0] in preferidas]
+    # Primeiro quem termina junto com a boca do ator: as que seguem a fala
+    # original, depois as outras. Só então vale avançar sobre o silêncio.
+    for grupo in (primeiras, limpas if notas else certas):
+        if grupo:
+            try:
+                return escolher_com_folga(grupo, [], n, guia, teto, so_na_boca=True)
+            except ValueError:
+                pass
     if primeiras and len(primeiras) < len(opcoes):
         try:
             return escolher_com_folga(primeiras, [], n, guia, teto)
