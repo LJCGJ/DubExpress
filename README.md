@@ -207,3 +207,26 @@ Crie um JSON em UTF-8 com caminhos relativos dentro da mesma pasta. Todos os WAV
 O campo `inicio` posiciona o começo do WAV em segundos, inclusive o silêncio que houver nele. Prepare cada gravação já com a interpretação, a velocidade e o volume desejados. As sobreposições são somadas. A mixagem não muda o tom, a duração ou o ganho das pistas. Ela interrompe a execução em caso de arquivo ausente, tomada muda, pico acima do limite ou áudio além da duração do fundo.
 
 Para conferir a integridade de uma tomada, inclua na fala a chave opcional `sha256` com o resumo do WAV em hexadecimal minúsculo. A sessão da amostra usa essa conferência em todas as falas. Para substituir uma tomada de propósito, atualize seu resumo com `(Get-FileHash .\tomadas\01.wav -Algorithm SHA256).Hash.ToLowerInvariant()` na pasta da cena.
+
+### Reproduzir a revisão de pronúncia em PT-BR
+
+A revisão da cena de 50 segundos preserva o ambiente, as posições e 19 das 24 tomadas da V4.
+Ela troca apenas F08 e F15 da Lucia e F10, F16 e F17 do Jason. Os cortes valem para
+essa cena. A dublagem automática de outros vídeos continua igual.
+
+Guarde o pacote privado `DubExpress-Pronuncia-PTBR.zip` em `resultados`, sem descompactar.
+Use o mesmo Python e FFmpeg da montagem acima. No PowerShell do VS Code, execute
+
+~~~powershell
+& .\.venv\Scripts\python.exe pronuncia.py .\resultados\DubExpress-Pronuncia-PTBR.zip .\resultados\revisao-ptbr
+~~~
+
+Escolha uma pasta de saída nova. O comando verifica os arquivos do pacote, usa as cinco
+gravações finais e gera `mix.wav`, a pasta editável `sessao` e `previa.mp4` com três
+faixas de áudio, na ordem PT-BR revisado, inglês original e PT-BR anterior.
+As gravações e o vídeo ficam fora do Git.
+
+Para estudar os ajustes, veja `recortes` em `edicao_ptbr.py`. Com as dependências
+de `requirements-timbre.txt` disponíveis, acrescente `--recalcular` ao comando em
+uma saída nova para refazer os cortes das gravações brutas. A reconstrução da
+entoação pode variar ligeiramente. Use o modo padrão para recuperar o áudio exato.
