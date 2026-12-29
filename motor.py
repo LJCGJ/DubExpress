@@ -134,21 +134,7 @@ def encaixar(x, n, guia=None):
     return y, taxa
 
 
-def espaco_livre(fim, proximo, maximo_ms, original):
-    """Reserva 150 ms antes da fala seguinte. A guia pode vetar o uso da pausa."""
-    extra = min(round(maximo_ms*SR/1000), max(0, proximo - fim - round(.15*SR)))
-    if extra and original is not None:
-        if fim + extra > len(original):
-            return 0
-        # O fundo residual da separação pode preencher o intervalo inteiro.
-        # Pare no primeiro quadro acima de aproximadamente -46 dBFS.
-        ativos = np.flatnonzero(envelope(original[fim:fim+extra]) > .005)
-        if len(ativos):
-            extra = int(ativos[0]) * STEP
-    return extra
-
-
-def posicionar(x, n, guia=None, extra=0):
+def posicionar(x, n, guia=None):
     src = blocos(x, pausa=24)
     alvo = blocos(guia, pausa=24) if guia is not None else []
     avisos = []
@@ -161,11 +147,7 @@ def posicionar(x, n, guia=None, extra=0):
         if alvo and len(src) != len(alvo):
             avisos.append("Pausas diferentes. Confira ou divida a fala.")
         pares = [((0, len(x)), (a, b))]
-    if extra:
-        # Só a última parte pode avançar. As pausas internas continuam ancoradas.
-        (u, v), (i, j) = pares[-1]
-        pares[-1] = ((u, v), (i, j + min(extra, max(0, v-u - (j-i)))))
-    out = np.zeros(n + extra, dtype="f")
+    out = np.zeros(n, dtype="f")
     usadas, inicios, fins = [], [], []
     for (u, v), (i, j) in pares:
         ref = guia[i:j] if alvo else None
@@ -183,25 +165,5 @@ def posicionar(x, n, guia=None, extra=0):
             avisos.append("Termina cedo. Confira a intenção e as pausas.")
     info = dict(taxa=round(max(usadas), 4), blocos=len(pares), inicio_ms=round(inicios[0]*1000/SR),
                 folga_ms=round(folga*1000/SR), fim_ms=round(fins[-1]*1000/SR))
-    if extra:
-        usado = max(0, fins[-1] - b)
-        info["extensao_ms"] = round(usado*1000/SR)
-        if usado:
-            avisos.append(f'Usou {info["extensao_ms"]} ms de pausa. Confira o fim da fala.')
-        out = out[:max(n, fins[-1])]
     return out, info, list(dict.fromkeys(avisos))
 
-
-
-def equilibrar(voz, referencia):
-    """Compara só os quadros ativos para não compensar o silêncio entre palavras."""
-    def nivel(x):
-        e = envelope(x)
-        ativo = e[e > max(.001, e.max(initial=0)*.08)]
-        return rms(ativo) if len(ativo) >= 8 else None
-
-    atual, alvo = nivel(voz), nivel(referencia)
-    if not atual or not alvo:
-        return voz, None
-    ganho = min(float(np.clip(alvo / atual, .25, 1.6)), .97 / np.max(np.abs(voz)))
-    return voz * ganho, round(float(20*np.log10(ganho)), 2)

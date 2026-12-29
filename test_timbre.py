@@ -51,22 +51,3 @@ class Ajuste(unittest.TestCase):
             perfis, ids = timbre.perfis(linhas, rel, x, x)
         self.assertEqual(perfis, {"A":120, "B":195})
         self.assertEqual(ids, {"0", "3"})
-
-
-@unittest.skipUnless(timbre, "requer requirements-timbre.txt")
-class Elenco(unittest.TestCase):
-    def test_perfil_comum_por_papel_exclui_duvidas(self):
-        linhas = [dict(start=i, end=i+1, semitons="auto") for i in range(4)]
-        linhas[1]["speaker_status"] = "uncertain"
-        rel = [dict(audio=True, id=str(i), personagem=c) for i, c in enumerate("AAAB")]
-        original = np.concatenate([tom(f) for f in (185,120,190,155)])
-        trilha = np.tile(tom(175), 4)
-        _, ids = timbre.perfis(linhas, rel, trilha, original)
-        self.assertEqual(ids, {"0", "2", "3"})
-        tons = timbre.tons_por_personagem(linhas, rel, trilha, original, ids)
-        self.assertGreater(tons["A"], 0)
-        self.assertLess(tons["B"], 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

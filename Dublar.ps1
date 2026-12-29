@@ -20,17 +20,6 @@ param(
     [ValidateSet('auto','pm_alex','pm_santa','pf_dora')][string]$Voz = 'auto',
     [Parameter(ParameterSetName='Dublar')]
     [ValidateRange(1,600)][int]$TesteSegundos,
-    [Parameter(ParameterSetName='Dublar')]
-    [ValidateNotNullOrEmpty()][string]$LegendaIngles,
-    [Parameter(Mandatory, ParameterSetName='Projeto')]
-    [ValidateNotNullOrEmpty()][string]$Projeto,
-    [Parameter(ParameterSetName='Projeto')]
-    [ValidateSet('Revisar','Duvidas','Vozes','Comparar','Elenco','Perfil','Atribuir',
-                 'Confirmar','Traduzir','TrocarVoz','Renomear','Adicionar','Redublar')]
-    [string]$Acao = 'Revisar',
-    [Parameter(ParameterSetName='Projeto')][ValidateNotNullOrEmpty()][string]$Fala,
-    [Parameter(ParameterSetName='Projeto')][ValidateNotNullOrEmpty()][string]$Personagem,
-    [Parameter(ParameterSetName='Projeto')][ValidateNotNullOrEmpty()][string]$Valor,
     [switch]$Offline
 )
 
@@ -46,35 +35,6 @@ if ($PSCmdlet.ParameterSetName -eq 'Dublar') {
     $entrada = (Get-Item -LiteralPath $Video).FullName
     if ([IO.Path]::GetExtension($entrada) -notin '.mp4','.mov','.mkv','.m4v','.webm','.avi') {
         throw 'Use um video MP4, MOV, MKV, M4V, WebM ou AVI.'
-    }
-}
-
-if ($LegendaIngles) {
-    if ($TesteSegundos) { throw 'Use a legenda com o video inteiro para manter os tempos.' }
-    if (-not (Test-Path -LiteralPath $LegendaIngles -PathType Leaf) -or
-        [IO.Path]::GetExtension($LegendaIngles) -notin '.srt','.vtt') {
-        throw 'Escolha uma legenda local em ingles (SRT ou VTT).'
-    }
-    $LegendaIngles = (Get-Item -LiteralPath $LegendaIngles).FullName
-}
-if ($PSCmdlet.ParameterSetName -eq 'Projeto') {
-    foreach ($nome in 'project.json','characters.json','segments.json') {
-        if (-not (Test-Path -LiteralPath (Join-Path $Projeto $nome) -PathType Leaf)) {
-            throw "Projeto incompleto. Falta $nome."
-        }
-    }
-    $Projeto = (Get-Item -LiteralPath $Projeto).FullName
-    $necessarios = @{
-        Fala = @('Atribuir','Confirmar','Traduzir','Comparar')
-        Personagem = @('Atribuir','TrocarVoz','Renomear','Perfil')
-        Valor = @('Traduzir','TrocarVoz','Renomear','Adicionar')
-    }
-    foreach ($campo in $necessarios.Keys) {
-        if ($Acao -in $necessarios[$campo]) {
-            if ([string]::IsNullOrWhiteSpace($PSBoundParameters[$campo])) { throw "Informe -$campo para $Acao." }
-        } elseif ($PSBoundParameters.ContainsKey($campo)) {
-            throw "O parametro -$campo nao se aplica a $Acao."
-        }
     }
 }
 
@@ -142,38 +102,6 @@ function Confirmar-Video([string]$Arquivo) {
     }
 }
 
-function Operar-Projeto {
-    # A CLI nativa faz as edicoes sob trava e invalida so o audio afetado.
-    if ($Acao -in 'Comparar','Redublar') {
-        $destino = Join-Path (Join-Path $PSScriptRoot 'resultados') ([guid]::NewGuid().ToString('N'))
-        [void][IO.Directory]::CreateDirectory($destino)
-        if ($Acao -eq 'Comparar') {
-            $arquivo = Join-Path $destino 'comparacao.html'
-            Executar-Dub -Parametros @('compare','--project',$Projeto,'--line',$Fala,'--html',$arquivo)
-        } else {
-            $arquivo = Join-Path $destino 'redublado.pt-BR.mp4'
-            Executar-Dub -Parametros @('project','redub',$Projeto,'--cpu','--out',$arquivo)
-            Confirmar-Video $arquivo
-        }
-        Write-Host "Resultado: $arquivo"
-        return
-    }
-    $comandos = @{
-        Revisar = @('project','show',$Projeto,'--lines')
-        Duvidas = @('project','ask',$Projeto,'--list')
-        Vozes = @('project','voices')
-        Elenco = @('compare','--project',$Projeto,'--characters')
-        Perfil = @('project','tune',$Projeto,$Personagem)
-        Atribuir = @('project','assign',$Projeto,$Fala,$Personagem)
-        Confirmar = @('project','confirm',$Projeto,$Fala)
-        Traduzir = @('project','text',$Projeto,$Fala,'--',$Valor)
-        TrocarVoz = @('project','voice',$Projeto,$Personagem,$Valor)
-        Renomear = @('project','rename',$Projeto,$Personagem,'--',$Valor)
-        Adicionar = @('project','add',$Projeto,'--',$Valor)
-    }
-    Executar-Dub -Parametros $comandos[$Acao]
-}
-
 # Variaveis somente para esta execucao. Preserva o ambiente do terminal.
 $anterior = @{}
 foreach ($chave in 'DUB_MODELS_DIR','DUB_PROJECTS_FILE','TMP','TEMP','PATH') {
@@ -188,10 +116,6 @@ try {
     $env:DUB_PROJECTS_FILE = Join-Path $raiz 'projetos.json'
     Obter-Ferramentas
     $env:PATH = "$bin;$env:PATH"
-    if ($PSCmdlet.ParameterSetName -eq 'Projeto') {
-        Operar-Projeto
-        return
-    }
     if ($Diagnostico) {
         Executar-Dub -Parametros @('doctor')
         Executar-Dub -Parametros @('models','path')
@@ -230,7 +154,6 @@ try {
         '--transcriber', 'native', '--translator', 'native', '--tts-impl', 'native',
         '--voice', $Voz, '--max-speed', '1.08', '--content', 'auto'
     )
-    if ($LegendaIngles) { $opcoes += @('--subs',$LegendaIngles) }
     Executar-Dub -Parametros $opcoes
     Confirmar-Video $final
     Write-Host "Video gerado: $final" -ForegroundColor Green

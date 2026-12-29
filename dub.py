@@ -6,10 +6,7 @@ from pathlib import Path
 import sys
 
 import numpy as np
-import exportar
-import revisao
-from tomadas import Tomadas, assinatura
-from motor import ff, ler, salvar, recorte, posicionar, intensidade, SR, blocos, espaco_livre
+from motor import ff, ler, salvar, recorte, posicionar, intensidade, SR, rms, blocos
 
 ESTILOS = {"contido": .36, "natural": .48, "curioso": .56, "tenso": .62, "urgente": .72}
 
@@ -163,12 +160,12 @@ def referencia_da_fala(perfil, estilo, texto, intensidade_guia):
     return perfil[estilo], estilo
 
 
-def escolher(opcoes, n, guia, extra=0):
+def escolher(opcoes, n, guia):
     resultados, falhas = [], []
     for nome, audio in opcoes:
         try:
             x = recorte(audio)
-            y, info, alertas = posicionar(x, n, guia, extra)
+            y, info, alertas = posicionar(x, n, guia)
             custo = len(alertas)*1000 + abs(info["folga_ms"]) + (info["taxa"]-1)*1300
             resultados.append((custo, nome, x, y, info, alertas))
         except ValueError as e:
@@ -183,29 +180,10 @@ def executar(a):
     if fonte.is_dir() and pasta.is_relative_to(fonte):
         raise ValueError("Escolha uma pasta de saída fora do projeto Dub.")
     meta, linhas = importar(fonte)
-    elenco = {}
-    if fonte.is_dir() and (fonte/"characters.json").is_file():
-        elenco = {c["character_id"]: c for c in json_ler(fonte/"characters.json")}
-    fundo = exportar.fundo_selecionado(a, meta, fonte)
-    if not 0 <= a.folga_ms <= 250:
-        raise ValueError("A folga deve estar entre 0 e 250 ms.")
-    if not 0 <= a.ganho_fundo <= 1 or (not fundo and a.ganho_fundo != .85):
-        raise ValueError("Use --ganho-fundo entre 0 e 1 junto com um fundo.")
-    if a.versao_modelo is not None and not a.versao_modelo.strip():
-        raise ValueError("Indique uma versão dos pesos ou remova --versao-modelo.")
-    if (a.reutilizar or a.versao_modelo) and not a.neural:
-        raise ValueError("Reaproveitar tomadas exige --neural.")
     if any("continuacao_de" in l for l in linhas):
         if not (a.roteiro or a.neural or a.wavs):
             raise ValueError("Continuação exige uma tomada inteira. Use --wavs ou --neural.")
         linhas = agrupar_continuacoes(linhas)
-    if a.preservar_dub:
-        if not fonte.is_dir() or a.limite or a.roteiro:
-            raise ValueError("--preservar-dub exige a pasta do projeto completo, sem --limite ou --roteiro.")
-        caminho, grupos = revisao.grupos_do_dub(fonte, meta, linhas)
-        anterior = ler(caminho)
-        if round(grupos[-1][1]*SR) > len(anterior):
-            raise ValueError("A trilha anterior termina antes das falas. Confira o projeto.")
     if a.limite:
         linhas = linhas[:a.limite]
     if pasta.exists():
@@ -230,21 +208,22 @@ def executar(a):
             valor = linha.get("semitons", 0)
             if valor != "auto" and (type(valor) not in (int, float) or not -2 <= valor <= 2):
                 raise ValueError(f"{linha['segment_id']} tem semitons inválidos. Use -2 a 2 ou auto.")
-        from timbre import ajustar, perfis, tons_por_personagem
+        from timbre import ajustar, perfis
     if a.modelo_onnx:
         if not a.neural or not refs:
             raise ValueError("--modelo-onnx exige --neural e referências de voz.")
         if a.device == "cuda":
             raise ValueError("O adaptador ONNX usa CPU. Escolha --device cpu.")
-    sintetizador = None
-    banco = Tomadas(a) if a.neural else None
+        from neural_onnx import NeuralOnnx
+        sintetizador = NeuralOnnx(a.modelo_onnx)
+    elif a.neural:
+        from neural import Neural
+        sintetizador = Neural(a.device)
     pasta.mkdir(parents=True)
     json_gravar(pasta/"roteiro.json", linhas)
     total = max(round(l["end"]*SR) for l in linhas)
     if original is not None and not a.limite:
         total = max(total, len(original))
-    if a.preservar_dub:
-        total = max(total, len(anterior))
     if not a.roteiro:
         trilha = np.zeros(total, "f")
         (pasta/"trechos").mkdir()
@@ -269,7 +248,8 @@ def executar(a):
             avisos.append("Texto denso. Teste uma versão curta.")
         if r["cps"] < 6:
             avisos.append("Pouco texto para o intervalo. Confira pausas.")
-        revisao.conferir(l, r, elenco, linhas[k+1] if k+1 < len(linhas) else None)
+        if l.get("speaker_status") in ("unknown", "uncertain") and not l.get("reviewed"):
+            avisos.append("Confirme o personagem")
         if colide or l.get("overlapped"):
             avisos.append("Sobreposição. Confira os personagens e tempos.")
         if a.roteiro:
@@ -307,31 +287,13 @@ def executar(a):
                                if c != r["personagem"]):
                     avisos.append("Gravação compartilhada por personagens diferentes. Confira o timbre.")
                 r["expressao_solicitada"] = ex
-                r["reutilizadas"] = []
                 for j in range(a.tomadas):
                     nome = f"{i}_t{j+1}"
                     intensidade_j = round(float(np.clip(ex + [0, -.07, .06][j], .30, .80)), 2)
                     expressoes[nome] = intensidade_j
-                    destino = pasta/"trechos"/f"{nome}.wav"
-                    # O ID permanece estável se alguém inserir uma fala antes desta.
-                    seed = int(assinatura(i, j)[:8], 16) if banco.habilitado else 101 + 3*k+j
-                    dados = (a, nome, r["personagem"], texto, ref, intensidade_j, seed)
-                    chave = banco.chave(*dados) if banco.anterior else None
-                    x = banco.recuperar(chave, destino)
-                    if x is not None:
-                        r["reutilizadas"].append(nome)
-                    elif sintetizador is None:
-                        if a.modelo_onnx:
-                            from neural_onnx import NeuralOnnx
-                            sintetizador = NeuralOnnx(a.modelo_onnx)
-                        else:
-                            from neural import Neural
-                            sintetizador = Neural(a.device)
                     try:
-                        if x is None:
-                            x = sintetizador.gerar(texto, ref, intensidade_j, destino, seed)
-                        if destino.is_file() and banco.habilitado:
-                            banco.registrar(chave or banco.chave(*dados), destino)
+                        x = sintetizador.gerar(texto, ref, intensidade_j,
+                                               pasta/"trechos"/f"{nome}.wav", 101 + 3*k+j)
                     except ValueError as err:
                         avisos.append(f"{nome} recusada. {err}")
                         continue
@@ -353,21 +315,9 @@ def executar(a):
             try:
                 _, nome, x, y, info, alertas = escolher(opcoes, n, g)
             except ValueError:
-                # Primeiro tente todas as tomadas no tempo original.
-                extra = 0
-                if opcoes and a.folga_ms and k+1 < len(linhas) and not l.get("overlapped"):
-                    proximo = round(linhas[k+1]["start"]*SR)
-                    extra = espaco_livre(fim, proximo, a.folga_ms, original)
-                try:
-                    if not extra:
-                        raise
-                    _, nome, x, y, info, alertas = escolher(opcoes, n, g, extra)
-                except ValueError:
-                    if opcoes:
-                        salvar(pasta/"trechos"/f"{i}_antes.wav", opcoes[0][1])
-                    raise
-                fim = ini + len(y)
-                r["fim_montagem"] = fim / SR
+                if opcoes:
+                    salvar(pasta/"trechos"/f"{i}_antes.wav", opcoes[0][1])
+                raise
             avisos.extend(alertas)
             if g is not None:
                 bb = blocos(g, pausa=24)
@@ -391,25 +341,18 @@ def executar(a):
         except (ValueError, RuntimeError, OSError) as err:
             r["estado"] = "pendente"
             avisos.append(str(err))
-    if banco and banco.habilitado:
-        json_gravar(pasta/"tomadas.json", banco.novas)
     if quant and a.ajustar_timbre:
         filtros, elegiveis = perfis(linhas, relatorio, trilha, original)
-        tons = tons_por_personagem(linhas, relatorio, trilha, original, elegiveis)
         for l, r in zip(linhas, relatorio):
             if not r["audio"]:
                 continue
-            ini = round(l["start"]*SR)
-            fim = round(r.get("fim_montagem", l["end"])*SR)
+            ini, fim = (round(l[k]*SR) for k in ("start", "end"))
             filtro = filtros.get(r["personagem"])
             if filtro is None or r["id"] not in elegiveis:
                 r["avisos"].append("Timbre mantido. Confira a guia e o personagem.")
                 r["estado"] = "conferir"
                 continue
-            tom = l.get("semitons", 0)
-            if tom == "auto":
-                tom = tons.get(r["personagem"], 0)
-            y, dados = ajustar(trilha[ini:fim], original[ini:fim], filtro, tom)
+            y, dados = ajustar(trilha[ini:fim], original[ini:fim], filtro, l.get("semitons", 0))
             r["timbre"] = dados
             if not dados["aplicado"]:
                 r["avisos"].append(dados["motivo"])
@@ -417,28 +360,23 @@ def executar(a):
                 continue
             trilha[ini:fim] = y
             salvar(pasta/"trechos"/f"{r['id']}_depois.wav", y)
-    if a.preservar_dub:
-        revisao.preservar(grupos, linhas, relatorio, trilha, anterior, pasta)
-        quant = sum(r["audio"] and r["estado"] != "preservada" for r in relatorio)
-    preservadas = sum(r["estado"] == "preservada" for r in relatorio)
-    na_previa = quant + preservadas
-    if na_previa:
+    if quant:
         pico = max(1., float(np.max(np.abs(trilha)))/.97)
         trilha /= pico
         salvar(pasta/"previa.wav", trilha)
     json_gravar(pasta/"relatorio.json", relatorio)
-    resumo = revisao.resumo(relatorio, meta, total/SR if a.limite else None)
-    json_gravar(pasta/"resumo.json", resumo)
-    legenda = exportar.legendar(pasta, relatorio)
+    if a.video and quant:
+        # Segunda faixa opcional do arquivo de entrada para comparação, sem misturar.
+        ff("-i", a.video.resolve(), "-i", pasta/"previa.wav",
+           "-map", "0:v:0", "-map", "1:a:0", "-map", "0:a:0?",
+           "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-filter:a:0", "apad",
+           "-shortest", "-disposition:a:0", "default", "-disposition:a:1", "0",
+           "-metadata:s:a:0", "title=DubExpress - previa de voz por IA",
+           "-metadata:s:a:1", "title=Audio de comparacao",
+           *([ "-t", f"{total/SR:.6f}" ] if a.limite else []), pasta/"comparar.mp4")
     from painel import publicar
-    publicar(relatorio, pasta, na_previa, resumo)
-    if a.video and na_previa:
-        exportar.video(pasta, a.video, fundo, a.ganho_fundo, legenda, total/SR if a.limite else None)
-    if resumo["tomadas_reutilizadas"]:
-        print(f'{resumo["tomadas_reutilizadas"]} tomadas reutilizadas.')
-    if preservadas:
-        print(f"{preservadas} falas mantidas da dublagem anterior. Confira os avisos.")
-    print(f"{na_previa}/{len(linhas)} falas na prévia. Painel: {pasta/'painel.html'}")
+    publicar(relatorio, pasta, quant)
+    print(f"{quant}/{len(linhas)} falas na prévia. Painel: {pasta/'painel.html'}")
     return 0 if a.roteiro or quant == len(linhas) else 2
 
 
@@ -450,17 +388,8 @@ def parser():
     modo.add_argument("--neural", action="store_true", help="Síntese local com Chatterbox")
     modo.add_argument("--roteiro", action="store_true", help="Só analisar texto e tempos")
     modo.add_argument("--wavs", type=Path, help="Pasta com ID.wav ou ID_t1.wav, ID_t2.wav…")
-    p.add_argument("--preservar-dub", action="store_true",
-                   help="Usar a dublagem anterior nos grupos que não couberem (projeto inteiro)")
-    p.add_argument("--folga-ms", type=int, default=0, help="Usar até 250 ms da pausa se nenhuma tomada couber")
     p.add_argument("--limite", type=int, choices=range(1, 100001), metavar="N")
     p.add_argument("--video", type=Path, help="MP4 com imagem de referência para a prévia")
-    fundo = p.add_mutually_exclusive_group()
-    fundo.add_argument("--fundo", type=Path, help="WAV de música e efeitos sem diálogos, desde o início")
-    fundo.add_argument("--fundo-projeto", action="store_true", help="Usar fundo separado do projeto Dub")
-    p.add_argument("--ganho-fundo", type=float, default=.85, help="Volume do fundo de 0 a 1")
-    p.add_argument("--reutilizar", type=Path, help="Saída neural anterior com tomadas.json")
-    p.add_argument("--versao-modelo", help="Identificador dos pesos locais para indexar o modelo PyTorch")
     p.add_argument("--guia", type=Path, help="Voz original isolada, sincronizada com o vídeo")
     p.add_argument("--vozes", type=Path, help="Mapa de referências próprio ou autorizado")
     p.add_argument("--autorizo-vozes", action="store_true")
