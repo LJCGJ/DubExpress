@@ -1,0 +1,4 @@
+# Opcional: revisão da tradução com um modelo de linguagem local (adaptar.py).
+# No Windows, sem compilador, use as rodas prontas para CPU:
+#   pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+llama-cpp-python>=0.3.2

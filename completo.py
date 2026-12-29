@@ -130,6 +130,9 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
                      start=float(f["start"]), end=float(f["end"]),
                      source_text=f.get("source_text", ""), target_text=f["target_text"].strip(),
                      estilo="auto", semitons="auto")
+        for chave in ("alternativas", "texto_do_dub", "personagem_anterior"):
+            if f.get(chave):
+                linha[chave] = f[chave]
         if f.get("overlapped"):
             linha["overlapped"] = True
         if f.get("speaker_status") in ("unknown", "uncertain") and not f.get("reviewed"):
@@ -293,8 +296,81 @@ def _instavel(x):
 # Semelhança mínima com a voz do personagem, folga sobre os outros e limite de tom instável.
 PROPRIA, FOLGA_DE_VOZ, INSTAVEL, GUIA_INSTAVEL = .6, .05, .2, .3
 PROPRIA_NO_GRITO = .45
+# Diferença de semelhança que faz uma fala mudar de personagem.
+TROCA_INCERTA, TROCA_CONFIRMADA = .05, .12
 # A partir desta intensidade a fala é tratada como intensa: referência emocional e guia do ator.
 INTENSA = .68
+
+
+def _vozes_tipicas(falas, nomes, original, identidade):
+    """Vetor de locutor de cada fala e a voz típica de cada personagem."""
+    vetores = {}
+    for f in falas:
+        x = original[round(f["start"] * SR):round(f["end"] * SR)]
+        b = blocos(x, margem=3) if len(x) else []
+        if b and not f.get("overlapped"):
+            vetores[f["segment_id"]] = identidade(x[b[0][0]:b[-1][1]])
+    centros = {}
+    for c in {f.get("character_id") for f in falas} - {None}:
+        m = np.array([vetores[f["segment_id"]] for f in falas
+                      if f.get("character_id") == c and vetores.get(f["segment_id"]) is not None
+                      and f["end"] - f["start"] >= .7
+                      and not (f.get("speaker_status") in ("unknown", "uncertain") and not f.get("reviewed"))])
+        if len(m) < 2:
+            continue
+        meio = m.mean(0)
+        for _ in range(2):
+            perto = m @ meio / np.linalg.norm(meio)
+            meio = m[perto >= np.median(perto) - .1].mean(0)
+        centros[c] = meio / np.linalg.norm(meio)
+    return vetores, centros
+
+
+def revisar_personagens(falas, nomes, original, identidade):
+    """Troca o personagem da fala cuja voz é claramente de outro. Devolve {segment_id: nome antigo}.
+
+    A fala que o Dub marcou como incerta muda com pouca diferença; a confirmada
+    só com muita. Quem recebe a fala precisa ser bem parecido com ela.
+    """
+    vetores, centros = _vozes_tipicas(falas, nomes, original, identidade)
+    trocas = {}
+    for f in falas:
+        v, atual = vetores.get(f["segment_id"]), f.get("character_id")
+        if v is None or f["end"] - f["start"] < .5 or len(centros) < 2:
+            continue
+        notas = {c: float(v @ m) for c, m in centros.items()}
+        melhor = max(notas, key=notas.get)
+        incerta = f.get("speaker_status") in ("unknown", "uncertain") and not f.get("reviewed")
+        folga = TROCA_INCERTA if incerta else TROCA_CONFIRMADA
+        if melhor != atual and notas[melhor] >= PROPRIA and notas[melhor] - notas.get(atual, 0.) >= folga:
+            trocas[f["segment_id"]] = nomes.get(atual, atual)
+            f["personagem_anterior"] = nomes.get(atual, atual)
+            f["character_id"] = melhor
+    return trocas
+
+
+def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None):
+    """Passa as falas do trecho pelo modelo de texto. Devolve o que mudou e o que foi recusado."""
+    cena = [dict(nome=nomes.get(f.get("character_id"), "Alguém"), genero=generos.get(f.get("character_id")),
+                 source_text=f.get("source_text") or "", target_text=(f.get("target_text") or "").strip(),
+                 start=f["start"], end=f["end"], expressao=medida.get(f["segment_id"], 0)) for f in falas]
+    mudancas, recusas = {}, {}
+    for k, f in enumerate(falas):
+        if (de is not None and f["end"] <= de) or (ate is not None and f["start"] >= ate):
+            continue
+        if not cena[k]["source_text"].strip() or not cena[k]["target_text"] or f.get("kind") == "singing":
+            continue
+        normal, curta, recusadas = adaptador.adaptar(cena, k)
+        if recusadas:
+            recusas[f["segment_id"]] = recusadas
+        if normal:
+            f["texto_do_dub"] = cena[k]["target_text"]
+            f["target_text"] = normal
+            mudancas[f["segment_id"]] = (cena[k]["target_text"], normal)
+        if curta:
+            f["alternativas"] = [curta]
+        print(f"  texto {k+1}/{len(falas)}", end="\r", flush=True)
+    return mudancas, recusas
 
 
 def referencias_originais(falas, nomes, original, pasta, reserva, identidade=None, medida=None):
@@ -475,7 +551,7 @@ def resumo(relatorio, avisos_voz):
         avisos_de_voz=avisos_voz)
 
 
-def relatorio_da_rodada(relatorio, dados, vozes, destino):
+def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_texto=None):
     """O que a rodada fez, para ler sem abrir o painel: textos, velocidades, vozes e falhas."""
     def hora(t):
         return f"{int(t // 60)}:{t % 60:05.2f}"
@@ -494,6 +570,17 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino):
              f"{sum(1 for r in falas if r.get('taxa', 1) > 1.005)} aceleradas, "
              f"{len(dados['nao_couberam'])} passando do tempo, {len(dados['conflitos'])} em conflito com a fala seguinte, "
              f"{len(dados['pendentes'])} sem dublagem.", ""]
+    por_id = {l["segment_id"]: l for l in linhas}
+    texto += tabela("Personagens corrigidos pela voz", ["Tempo", "Fala", "Era de", "Passou para", "Texto"],
+                    [(hora(r["inicio"]), r["id"], por_id[r["id"]]["personagem_anterior"], r["personagem"], r["texto"])
+                     for r in relatorio if por_id.get(r["id"], {}).get("personagem_anterior")], "Nenhum.")
+    texto += tabela("Tradução revisada pelo modelo de texto", ["Tempo", "Fala", "Inglês", "Tradução do Dub", "Revisada"],
+                    [(hora(r["inicio"]), r["id"], por_id[r["id"]].get("source_text", ""), por_id[r["id"]]["texto_do_dub"],
+                      por_id[r["id"]]["target_text"]) for r in relatorio if por_id.get(r["id"], {}).get("texto_do_dub")],
+                    "Nenhuma fala mudou, ou a rodada não usou o modelo de texto.")
+    if recusas_de_texto:
+        texto += tabela("Propostas do modelo de texto que foram recusadas", ["Fala", "Proposta e motivo"],
+                        [(i, "; ".join(r)) for i, r in sorted(recusas_de_texto.items())], "Nenhuma.")
     texto += tabela("Falas encurtadas", ["Tempo", "Fala", "Texto do roteiro", "Texto dublado"],
                     [(hora(r["inicio"]), r["id"], r["texto_original"], r["texto"]) for r in falas if "texto_original" in r],
                     "Nenhuma.")
@@ -510,7 +597,7 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino):
     falhas = []
     for r in relatorio:
         for a in r["avisos"]:
-            if any(t in a for t in ("Não coube", "Conflito", "O reconhecedor ouviu", "Tom instável", "recusada",
+            if any(t in a for t in ("Não coube", "Conflito", "para não entrar", "O reconhecedor ouviu", "Tom instável", "recusada",
                                     "Excede", "Nenhuma tomada", "Janela sobreposta", "Timbre mantido")):
                 falhas.append((hora(r["inicio"]), r["id"], "sem dublagem" if not r["audio"] else "dublada", a))
     texto += tabela("Falhas e pontos para revisar", ["Tempo", "Fala", "Situação", "O que houve"], falhas, "Nenhuma.")
@@ -562,6 +649,7 @@ def rodar(a):
     if not (meta.get("separated") and fundo.is_file() and guia.is_file()):
         raise ValueError("O projeto não tem a voz separada do fundo. Rode o Dub no nível médio ou alto.")
 
+    trocas, mudancas, recusas_de_texto = {}, {}, {}
     if a.roteiro:
         # Roteiro já revisado. As vozes ficam ao lado dele, de uma execução anterior.
         linhas = json_ler(a.roteiro.resolve())
@@ -573,6 +661,28 @@ def rodar(a):
         preparo = pasta.with_name(pasta.name + ".roteiro") if not a.revisar else pasta
         if preparo.exists():
             raise ValueError(f"A pasta {preparo} já existe. Use um nome novo.")
+        original = np.frombuffer(ff("-i", guia, "-ar", SR, "-ac", 1, "-f", "f32le", "-"), "<f4")
+        identidade = None
+        if not a.vozes_do_dub:
+            if not modelo_pronto(a.modelo_onnx):
+                raise ValueError(f"Modelo de voz ausente em {a.modelo_onnx}. Rode: python completo.py --baixar-modelo")
+            import neural_onnx
+            identidade = neural_onnx.NeuralOnnx(a.modelo_onnx).identidade
+            # Antes de tudo: a fala com a voz de outro personagem muda de dono.
+            trocas = revisar_personagens(falas, nomes, original, identidade)
+            for i, antigo in trocas.items():
+                print(f"Personagem corrigido pela voz: {i} era de {antigo}.")
+        medida = expressoes(falas, original)
+        if a.modelo_texto:
+            import adaptar
+            generos = {c["character_id"]: c.get("gender") for c in json_ler(projeto / "characters.json")} \
+                if (projeto / "characters.json").is_file() else {}
+            adaptador = adaptar.Adaptador(a.modelo_texto, None if a.sem_cache else
+                                          (a.cache or pasta.with_name("cache-de-tomadas")) / "texto.json")
+            (a.cache or pasta.with_name("cache-de-tomadas")).mkdir(parents=True, exist_ok=True)
+            mudancas, recusas_de_texto = revisar_traducao(falas, nomes, generos, medida, adaptador, a.de, a.ate)
+            del adaptador  # libera a memória antes de carregar o modelo de voz
+            print(f"Tradução revisada: {len(mudancas)} fala(s) mudaram.")
         linhas = montar_roteiro(projeto, falas, nomes, a.de, a.ate)
         if not linhas:
             raise ValueError("Nenhuma fala para dublar nesse trecho.")
@@ -582,14 +692,8 @@ def rodar(a):
         mapa, avisos_voz = montar_referencias(todas, preparo / "vozes")
         if not a.vozes_do_dub:
             # Padrão, como na V4: a voz clonada é a do próprio personagem no vídeo.
-            original = np.frombuffer(ff("-i", guia, "-ar", SR, "-ac", 1, "-f", "f32le", "-"), "<f4")
-            if not modelo_pronto(a.modelo_onnx):
-                raise ValueError(f"Modelo de voz ausente em {a.modelo_onnx}. Rode: python completo.py --baixar-modelo")
-            import neural_onnx
-            medida = expressoes(falas, original)
             mapa, extras, recusadas = referencias_originais(
-                falas, nomes, original, preparo / "vozes", mapa,
-                neural_onnx.NeuralOnnx(a.modelo_onnx).identidade, medida)
+                falas, nomes, original, preparo / "vozes", mapa, identidade, medida)
             avisos_voz = extras
             for l in linhas:
                 # Com a voz clonada, a voz do Dub não entra de reserva: trocaria de voz no meio da cena.
@@ -633,6 +737,7 @@ def rodar(a):
         video=None, guia=guia, vozes=vozes, autorizo_vozes=True, tomadas=a.tomadas,
         ajustar_timbre=timbre_disponivel(a), modelo_onnx=a.modelo_onnx, device="cpu",
         entonacao=a.entonacao or not (a.sem_entonacao or a.vozes_do_dub), aceleracao_maxima=a.aceleracao_maxima,
+        cache=None if a.sem_cache else (a.cache or pasta.with_name("cache-de-tomadas")),
         conferir=conferencia(a), encurtar=not a.sem_encurtar, nunca_descartar=not a.descartar))
     relatorio = json_ler(pasta / "relatorio.json")
     linhas = json_ler(pasta / "roteiro.json")
@@ -642,7 +747,9 @@ def rodar(a):
     final = mixar(pasta, fundo, ler(guia), video, linhas, relatorio)
     dados = resumo(relatorio, avisos_voz)
     json_gravar(pasta / "resumo.json", dados)
-    relatorio_da_rodada(relatorio, dados, json_ler(vozes), pasta / "relatorio.md")
+    dados.update(personagens_corrigidos=sorted(trocas), traducao_revisada=sorted(mudancas))
+    json_gravar(pasta / "resumo.json", dados)
+    relatorio_da_rodada(relatorio, dados, json_ler(vozes), pasta / "relatorio.md", linhas, recusas_de_texto)
     print(f"{dados['dubladas']}/{dados['falas']} falas dubladas, {dados['interpretadas']} interpretadas "
           f"({dados['entonacao_guiada']} seguindo a fala original), {dados['voz_de_reserva']} com a voz de reserva.")
     if dados["pendentes"]:
@@ -662,6 +769,10 @@ def parser():
     p.add_argument("--tomadas", type=int, choices=[1, 2, 3], default=2)
     p.add_argument("--aceleracao-maxima", type=float, default=LIMITE, metavar="X",
                    help="Experimental: até quanto acelerar a fala (padrão 1.08, máximo 1.3)")
+    p.add_argument("--modelo-texto", type=Path, metavar="GGUF",
+                   help="Opcional: modelo de linguagem local que revisa a tradução com o contexto da cena")
+    p.add_argument("--cache", type=Path, help="Pasta das tomadas guardadas (padrão: cache-de-tomadas ao lado da saída)")
+    p.add_argument("--sem-cache", action="store_true", help="Gerar todas as tomadas de novo")
     p.add_argument("--sem-encurtar", action="store_true",
                    help="Não tentar versões mais curtas do texto quando a fala não cabe")
     p.add_argument("--descartar", action="store_true",

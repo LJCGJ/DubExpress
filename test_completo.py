@@ -365,8 +365,9 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((resumo["encurtadas"], resumo["nao_couberam"]), (["SEG_0001"], []))
 
     def test_fala_que_nao_cabe_de_jeito_nenhum_entra_e_avisa_o_conflito(self):
-        # 2,4 s para 1,3 s de janela, e a fala seguinte começa 2 s depois do início desta.
-        codigo, saida, _ = self.rodar("--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(2400))
+        # 3 s para 1,3 s de janela, e a fala seguinte começa 2 s depois do início desta:
+        # nem a 1,25× ela termina antes da seguinte.
+        codigo, saida, _ = self.rodar("--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(3000))
         self.assertEqual(codigo, 0)
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))
         self.assertTrue(all(x["audio"] for x in r))
@@ -378,6 +379,63 @@ class ProjetoFalso(unittest.TestCase):
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual((resumo["pendentes"], resumo["conflitos"]), ([], ["SEG_0001"]))
         self.assertIn("Conflito", (saida / "relatorio.md").read_text(encoding="utf-8"))
+
+    def test_fala_que_invadiria_a_seguinte_acelera_so_o_bastante_para_nao_invadir(self):
+        # 2,3 s: a 1,08× entraria na fala seguinte; a 1,21× termina antes dela.
+        codigo, saida, _ = self.rodar("--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(2300))
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertNotIn("conflito", r)
+        self.assertTrue(1.15 < r["taxa"] <= 1.25)
+        self.assertTrue(any("para não entrar na fala seguinte" in a for a in r["avisos"]))
+        previa = motor.ler(saida / "previa.wav")
+        self.assertLess(motor.rms(previa[round(2.95 * motor.SR):round(3.0 * motor.SR)]), .001)
+
+    def test_voz_de_outro_personagem_troca_a_fala_de_dono(self):
+        # A terceira fala está com a Lucia (210 Hz), mas a voz dela no original é a do Zé (140 Hz).
+        _, _, falas, _ = completo.ler_projeto(self.projeto)
+        falas += [dict(falas[1], segment_id="SEG_0004", start=6.6, end=7.6, audio_hash=""),
+                  dict(falas[0], segment_id="SEG_0005", start=0., end=.9, audio_hash="")]
+        falas[2]["speaker_status"] = "uncertain"
+        self.gravar("segments.json", falas)
+        guia = np.concatenate([som(900), silencio(100), som(1000), silencio(1000), som(1000, 140),
+                               silencio(1200), som(1000, 140), silencio(400), som(1000, 140), silencio(400)])
+        motor.salvar(self.projeto / "voz.wav", guia)
+        codigo, saida, tela = self.rodar("--tomadas", 1, "--de", 5, "--ate", 6.5)
+        self.assertIn("Personagem corrigido pela voz: SEG_0003 era de Lucia.", tela)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual(r["personagem"], "Seu_Z")
+        self.assertIn("| SEG_0003 | Lucia | Seu_Z |", (saida / "relatorio.md").read_text(encoding="utf-8"))
+
+    def test_traducao_revisada_entra_no_roteiro_com_a_alternativa_curta(self):
+        class Falso:
+            def adaptar(self, cena, k):
+                if cena[k]["source_text"] == "três":
+                    return "Então vamos sair daqui.", "Vamos sair.", ["normal: «x» (motivo)"]
+                return None, None, []
+        _, _, falas, nomes = completo.ler_projeto(self.projeto)
+        for f, ingles in zip(falas, ("um", "dois", "três")):
+            f["source_text"] = ingles
+        mudancas, recusas = completo.revisar_traducao(falas, nomes, {}, {}, Falso(), de=5)
+        self.assertEqual(mudancas, {"SEG_0003": ("Então vamos embora daqui agora.", "Então vamos sair daqui.")})
+        self.assertEqual(list(recusas), ["SEG_0003"])
+        linha = completo.montar_roteiro(self.projeto, falas, nomes, de=5)[0]
+        self.assertEqual((linha["target_text"], linha["alternativas"], linha["texto_do_dub"]),
+                         ("Então vamos sair daqui.", ["Vamos sair."], "Então vamos embora daqui agora."))
+
+    def test_alternativa_curta_do_roteiro_e_tentada_antes_das_regras(self):
+        _, _, falas, _ = completo.ler_projeto(self.projeto)
+        linhas = [dict(segment_id="A", character_id="LIA", start=1.0, end=2.0, target_text="Você está muito bem hoje.",
+                       estilo="natural", alternativas=["Tá ótima hoje."])]
+        roteiro = self.raiz / "r" / "roteiro.json"
+        roteiro.parent.mkdir()
+        roteiro.write_text(json.dumps(linhas), encoding="utf-8")
+        (self.projeto / "audio_cache" / "ref.wav").write_bytes((self.projeto / "audio_cache" / "h2.wav").read_bytes())
+        (self.raiz / "r" / "vozes.json").write_text(json.dumps({"LIA": "../projeto/audio_cache/ref.wav"}))
+        codigo, saida, _ = self.rodar("--tomadas", 1, "--roteiro", roteiro,
+                                      tomada=lambda t: som(900 if t == "Tá ótima hoje." else 2500))
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual((r["texto"], r["tomada"]), ("Tá ótima hoje.", "A_a1_t1"))
+        self.assertEqual([c["texto"] for c in self.chamadas], ["Você está muito bem hoje.", "Tá ótima hoje."])
 
     def test_com_descartar_a_fala_que_nao_cabe_fica_sem_dublagem(self):
         with self.assertRaises(ValueError):

@@ -212,6 +212,8 @@ def escolher_com_folga(opcoes, reserva, n, guia, teto, so_na_boca=False):
 DUVIDA = "O reconhecedor ouviu outra coisa"
 # Acima disto, a tomada tem tom demais longe da mediana: soa grave e aguda na mesma fala.
 OSCILA = .25
+# Até quanto acelerar a fala que não coube, só para ela não invadir a seguinte.
+SEM_CONFLITO = 1.25
 
 
 def escolher_pelas_palavras(opcoes, reserva, notas, julgavel, n, guia, teto, preferidas=()):
@@ -331,6 +333,9 @@ def executar(a):
     elif a.neural:
         from neural import Neural
         sintetizador = Neural(a.device)
+    if a.neural and getattr(a, "cache", None):
+        from cache import ComCache
+        sintetizador = ComCache(sintetizador, a.cache, "onnx" if a.modelo_onnx else "torch")
     conferente = None
     if getattr(a, "conferir", None):
         if not a.neural:
@@ -503,9 +508,16 @@ def executar(a):
             # 1. O texto do roteiro. 2. Se não couber, versões mais curtas dele.
             # 3. Se ainda não couber, a fala entra assim mesmo e o conflito fica avisado.
             tentativas = [(texto, "")]
+            if a.neural:
+                # Versões mais curtas que vieram com o roteiro (da revisão de tradução).
+                for m, v in enumerate(l.get("alternativas") or []):
+                    if isinstance(v, str) and v.strip() and v.strip() not in [t for t, _ in tentativas]:
+                        tentativas.append((v.strip(), f"_a{m+1}"))
             if a.neural and getattr(a, "encurtar", False):
                 from encurtar import versoes
-                tentativas += [(v, f"_c{m+1}") for m, v in enumerate(versoes(texto)[-2:])]
+                for m, v in enumerate(versoes(tentativas[-1][0])[-2:]):
+                    if v not in [t for t, _ in tentativas]:
+                        tentativas.append((v, f"_c{m+1}"))
             todas, sobra, erro = [], None, None
             for dito, marca in tentativas:
                 opcoes = gravar(dito, marca) if a.neural else arquivos_prontos()
@@ -534,9 +546,13 @@ def executar(a):
                     return (notas.get(nome_, 1) < CORTE and len(dito_.split()) >= 3, len(recorte(x_)))
                 (nome, x), dito = min(todas, key=ordem)
                 fala = recorte(x)
-                taxa = min(a.aceleracao_maxima, max(1., len(fala) / n))
-                fala = dinamica(tempo(fala, taxa) if taxa > 1.005 else fala, g)
                 proxima = round(linhas[k+1]["start"]*SR) if k + 1 < len(linhas) else total
+                taxa = min(a.aceleracao_maxima, max(1., len(fala) / n))
+                cabe_antes = max(1, proxima - round(.08*SR) - ini)
+                if len(fala) / taxa > cabe_antes:
+                    # Só para não falar por cima da fala seguinte, vale acelerar um pouco mais.
+                    taxa = min(SEM_CONFLITO, len(fala) / cabe_antes + .01)
+                fala = dinamica(tempo(fala, taxa) if taxa > 1.005 else fala, g)
                 passa = (ini + len(fala) - fim) / SR
                 invade = (ini + len(fala) - proxima) / SR
                 y = np.zeros(n, "f")
@@ -546,6 +562,8 @@ def executar(a):
                             folga_ms=-round(passa*1000), blocos=len(blocos(fala)))
                 alertas = []
                 extras = [f"Não coube: passa {passa:.2f} s do tempo da fala.".replace(".", ",", 1)]
+                if taxa > a.aceleracao_maxima + .001:
+                    extras.append(f"Acelerada a {taxa:.2f}× para não entrar na fala seguinte.".replace(".", ",", 1))
                 if invade > 0:
                     extras.append(f"Conflito: entra {invade:.2f} s na fala seguinte. Revise o texto.".replace(".", ",", 1))
                     r["conflito"] = True
@@ -626,6 +644,8 @@ def executar(a):
            "-metadata:s:a:0", "title=DubExpress - previa de voz por IA",
            "-metadata:s:a:1", "title=Audio de comparacao",
            *([ "-t", f"{total/SR:.6f}" ] if a.limite else []), pasta/"comparar.mp4")
+    if a.neural and getattr(a, "cache", None):
+        print(f"Tomadas: {sintetizador.geradas} geradas, {sintetizador.reaproveitadas} reaproveitadas do cache.")
     from painel import publicar
     publicar(relatorio, pasta, quant)
     print(f"{quant}/{len(linhas)} falas na prévia. Painel: {pasta/'painel.html'}")
@@ -651,6 +671,8 @@ def parser():
     p.add_argument("--modelo-onnx", type=Path, help="Pasta local do Chatterbox Multilingual ONNX (CPU)")
     p.add_argument("--entonacao", action="store_true",
                    help="Com --modelo-onnx e guia, a fala original orienta o ritmo e a melodia")
+    p.add_argument("--cache", type=Path, metavar="PASTA",
+                   help="Guarda as tomadas e reaproveita as que não mudaram na rodada seguinte")
     p.add_argument("--encurtar", action="store_true",
                    help="Se a fala não couber, tentar versões mais curtas do texto")
     p.add_argument("--nunca-descartar", action="store_true",

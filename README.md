@@ -81,9 +81,30 @@ A referência intensa aceita falas menos parecidas com a voz típica do personag
 1. A tomada dentro da voz original, até 1,08× (`--aceleracao-maxima`, experimental, vai até 1,3).
 2. A mesma, usando o silêncio depois da fala (até 0,3 s, sem encostar na seguinte).
 3. O texto encurtado. `encurtar.py` gera versões mais curtas por regras do português falado: contrações ("está" vira "tá"), muletas do começo ("Sim,", "Bem,"), o sujeito que o verbo já indica e o vocativo do fim. As duas mais curtas são sintetizadas e passam pelas etapas 1 e 2. O texto original fica no relatório e a legenda mostra o que foi dito.
-4. Se nem assim couber, a fala entra inteira, começando com o ator e seguindo além da janela. O relatório diz quanto ela passa do tempo e, se entrar na fala seguinte, marca o conflito para revisão.
+4. Se nem assim couber, a fala entra inteira, começando com o ator e seguindo além da janela. Se fosse entrar na fala seguinte, ela é acelerada só o bastante para terminar antes, até 1,25×. O relatório diz quanto ela passa do tempo e, se mesmo assim entrar na seguinte, marca o conflito para revisão.
 
 Antes disso, num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha, sem começar a mais de 0,8 s de onde o ator começou. `--sem-encurtar` pula a etapa 3 e `--descartar` troca a etapa 4 pelo silêncio. As regras de encurtar não reescrevem a frase: quando elas não bastam, o conserto é revisar o texto.
+
+### Quem fala: correção pela voz
+
+Antes de montar o roteiro, o programa compara a voz de cada fala com a voz típica de cada personagem (o vetor de locutor do próprio modelo de voz). A fala que soa claramente como outro personagem muda de dono: com pouca diferença se o Dub a marcou como incerta, só com muita se ele a confirmou. O relatório lista cada troca. Só vale com as vozes do vídeo.
+
+### Tradução revisada com o contexto da cena (opcional)
+
+A tradução do Dub é feita fala por fala e erra o que depende do contexto: a frase partida em duas falas, o gênero de quem ouve, a parte que ficou de fora. Com `--modelo-texto ARQUIVO.gguf`, um modelo de linguagem local revisa cada fala recebendo as três falas antes e depois, quem fala e com quem, o tempo disponível, se a fala é intensa e o rascunho do Dub. Ele devolve o rascunho corrigido e uma versão curta, que é tentada quando a fala não cabe.
+
+~~~powershell
+& $py -m pip install -r requirements-texto.txt
+& $py completo.py "resultados\<execução>\projeto" final --modelo-onnx .dub-portatil\modelos\chatterbox --modelo-texto modelos\gemma-3-4b-it-Q4_K_M.gguf
+~~~
+
+Testado com o Gemma 3 4B em GGUF (2,5 GB, cerca de 10 s por fala em 2 núcleos). O Gemma tem termos de uso próprios, que não são uma licença livre: por isso o modelo não vem com o projeto nem é baixado sozinho. Os dois modelos de licença Apache testados (Qwen3 4B e Qwen2.5 7B) erraram mais, com palavras em inglês, termos ofensivos fora de lugar e até texto em chinês.
+
+Modelo pequeno erra, então nada do que ele escreve entra sem passar por checagens: não pode ser muito mais longo que a fala em inglês, ter mais frases, mudar a pontuação final (pergunta, grito, reticências), deixar palavra em inglês, nem trazer a fala vizinha. Reprovou três vezes, vale o rascunho. Em fala de uma ou duas palavras o rascunho fica sempre. O relatório mostra o que mudou e o que foi recusado. As checagens não pegam uma palavra errada dentro de uma frase bem formada: leia a tabela de traduções revisadas.
+
+### Rodadas seguintes mais rápidas
+
+Cada tomada sintetizada fica guardada em `cache-de-tomadas`, ao lado da pasta de saída (`--cache` muda o lugar, `--sem-cache` desliga). Na rodada seguinte só são geradas de novo as falas em que mudou o texto, a referência, a intensidade ou a guia. As respostas do modelo de texto ficam no mesmo lugar. O fim de cada rodada diz quantas tomadas foram geradas e quantas reaproveitadas.
 
 ### Relatório da rodada
 

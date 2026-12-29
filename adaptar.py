@@ -1,0 +1,178 @@
+"""Revisão da tradução por um modelo de linguagem local, com o contexto da cena. Opcional.
+
+A tradução do Dub é feita fala por fala e perde o que depende do contexto: a frase
+partida em duas falas, o gênero de quem ouve, a parte que foi cortada. Aqui um modelo
+pequeno (um arquivo GGUF, rodando em CPU) recebe a cena em volta, quem fala, o tempo
+disponível e o rascunho do Dub, e devolve o rascunho corrigido e uma versão curta.
+
+Modelo pequeno erra. Por isso nada do que ele escreve é aceito sem passar pelas
+checagens de `aceitavel`; quando reprova, vale o rascunho. Pede requirements-texto.txt.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+
+SISTEMA = """Você revisa a tradução de diálogos de jogos para dublagem em português do Brasil.
+Para cada fala você recebe a cena, a fala em inglês e um rascunho de tradução. Devolva duas versões:
+- "normal": o rascunho corrigido. Se o rascunho já estiver certo e natural, repita-o sem mudar.
+- "curta": o mesmo sentido com menos sílabas, para caber em pouco tempo.
+Regras:
+1. Português brasileiro falado e neutro: "tá", "tô", "pra", "a gente". Sem gírias regionais e sem palavras em inglês.
+2. Não acrescente nada que não esteja na fala em inglês: nada de "beleza?", "viu?", "né?", "cara" a mais.
+3. Pergunta continua pergunta, grito continua grito. Mantenha reticências e a pontuação da emoção.
+4. Uma frase pode estar partida em duas falas seguidas. Leia as falas vizinhas para entender o sentido e traduza só a fala marcada com >>, deixando a parte da vizinha para a vizinha.
+5. Concorde o gênero com quem fala e com quem ouve.
+6. Palavrão em inglês vira palavrão brasileiro de mesma força.
+Responda só com JSON: {"normal": "...", "curta": "..."}
+
+Exemplos:
+Cena:
+   Guarda: You okay, sir?
+>> Homem: Yeah, I'm fine. Just tired.
+Quem fala: Homem (homem). Rascunho: "Sim, eu estou bem. Apenas cansado."
+{"normal": "Tô bem, sim. Só cansado.", "curta": "Tô bem. Só cansado."}
+
+Cena:
+>> Ana: Well, you look...
+   Ana: terrible! And also old.
+Quem fala: Ana (mulher). Fala com: Beto (homem). Rascunho: "Bem, você parece..."
+{"normal": "Olha, você tá...", "curta": "Você tá..."}
+
+Cena:
+   Ana: Well, you look...
+>> Ana: terrible! And also old.
+Quem fala: Ana (mulher). Fala com: Beto (homem). Rascunho: "terrível! E também velho."
+{"normal": "horrível! E velho também.", "curta": "horrível! E velho."}"""
+
+GENERO = {"female": "mulher", "male": "homem"}
+# Iguais ou quase nas duas línguas: não contam como inglês que sobrou.
+COMUNS = set("no ok okay a o e me se do da de um uma total final real normal animal local "
+             "hotel bar taxi piano radio video motor doctor idea".split())
+
+
+def _palavras(texto):
+    return re.findall(r"[^\W\d_]+", texto.lower())
+
+
+def _fim(texto):
+    t = texto.rstrip(' "”’\'')
+    if t.endswith(("...", "…")):
+        return "…"
+    return t[-1] if t[-1:] in "?!" else "."
+
+
+def _frases(texto):
+    return max(1, len(re.findall(r"[.!?…]+(?=\s|[\"”’']*$)", texto.strip())))
+
+
+def pedido(falas, k, contexto=3):
+    """`falas`: em ordem, com nome, genero, source_text, target_text, start, end."""
+    f = falas[k]
+    cena = [f"{'>>' if j == k else '  '} {falas[j]['nome']}: {falas[j]['source_text'].strip()}"
+            for j in range(max(0, k - contexto), min(len(falas), k + contexto + 1))]
+    quem = f["nome"] + (f" ({GENERO[f['genero']]})" if f.get("genero") in GENERO else "")
+    outro = next((falas[j] for j in (k - 1, k + 1, k - 2, k + 2)
+                  if 0 <= j < len(falas) and falas[j]["nome"] != f["nome"]), None)
+    com = ""
+    if outro:
+        com = f" Fala com: {outro['nome']}" + (f" ({GENERO[outro['genero']]})." if outro.get("genero") in GENERO else ".")
+    duracao = f["end"] - f["start"]
+    tom = " Fala gritada ou muito intensa." if f.get("expressao", 0) >= .68 else ""
+    return (f"Cena:\n" + "\n".join(cena) + f"\n\nQuem fala: {quem}.{com}{tom}\n"
+            f"Tempo disponível: {duracao:.1f} s (cerca de {max(2, round(duracao * 5.5))} sílabas).\n"
+            f"Fala em inglês: \"{f['source_text'].strip()}\"\nRascunho: \"{f['target_text'].strip()}\"")
+
+
+def aceitavel(proposta, ingles, vizinhas=()):
+    """None se a proposta serve; senão, o motivo da recusa.
+
+    `vizinhas` são os rascunhos das falas ao redor: o modelo às vezes traduz a cena
+    em vez da fala.
+    """
+    p = (proposta or "").strip()
+    pal, pal_en = _palavras(p), _palavras(ingles)
+    if not pal:
+        return "vazia"
+    if re.search(r"[^\x00-\u024F\u2010-\u2027…]", p):
+        return "caracteres de outra escrita"
+    if len(pal) > 1.5 * len(pal_en) + 2:
+        return "longa demais para a fala em inglês"
+    if _frases(p) > _frases(ingles):
+        return "mais frases do que a fala em inglês"
+    if _fim(p) != _fim(ingles):
+        return "mudou a pontuação final"
+    sobra = [w for w in pal if len(w) >= 3 and w in pal_en and w not in COMUNS
+             and not re.search(rf"\b{w.capitalize()}\b", ingles[1:])]  # nome próprio fica
+    if sobra:
+        return "palavra em inglês: " + sobra[0]
+    for v in vizinhas:
+        pv = _palavras(v)
+        for i in range(len(pv) - 2):
+            trio = " ".join(pv[i:i + 3])
+            if trio in " ".join(pal) and trio not in " ".join(_palavras(ingles)):
+                return "trouxe a fala vizinha"
+    return None
+
+
+class Adaptador:
+    def __init__(self, modelo, guardar=None, threads=None):
+        from llama_cpp import Llama
+        import os
+        self.arquivo = Path(modelo)
+        if not self.arquivo.is_file():
+            raise ValueError(f"Modelo de texto ausente: {modelo}")
+        self.llm = Llama(str(self.arquivo), n_ctx=4096, n_threads=threads or max(1, (os.cpu_count() or 2)),
+                         verbose=False, seed=7)
+        self.guardar = Path(guardar) if guardar else None
+        self.memoria = json.loads(self.guardar.read_text(encoding="utf-8")) if self.guardar and self.guardar.is_file() else {}
+
+    def _perguntar(self, texto, temperatura):
+        chave = hashlib.sha256(f"{self.arquivo.name}\x1f{temperatura}\x1f{SISTEMA}\x1f{texto}".encode()).hexdigest()
+        if chave not in self.memoria:
+            r = self.llm.create_chat_completion(
+                messages=[{"role": "system", "content": SISTEMA}, {"role": "user", "content": texto}],
+                temperature=temperatura, max_tokens=160, response_format={"type": "json_object"})
+            self.memoria[chave] = r["choices"][0]["message"]["content"]
+            if self.guardar:
+                self.guardar.write_text(json.dumps(self.memoria, ensure_ascii=False), encoding="utf-8")
+        try:
+            dados = json.loads(self.memoria[chave])
+        except ValueError:
+            return {}
+        return dados if isinstance(dados, dict) else {}
+
+    def adaptar(self, falas, k):
+        """Devolve (normal, curta, recusas). `normal` é None quando vale o rascunho."""
+        return escolher(falas, k, lambda t: self._perguntar(pedido(falas, k), t))
+
+
+def escolher(falas, k, perguntar):
+    f = falas[k]
+    ingles, rascunho = f["source_text"].strip(), f["target_text"].strip()
+    vizinhas = [falas[j]["target_text"] for j in range(max(0, k - 2), min(len(falas), k + 3)) if j != k]
+    normal = curta = None
+    recusas = []
+    # Até três tentativas: o modelo é mais obediente na primeira e mais variado nas seguintes.
+    for temperatura in (0., .5, .8):
+        dados = perguntar(temperatura)
+        for campo in ("normal", "curta"):
+            valor = dados.get(campo)
+            if not isinstance(valor, str):
+                continue
+            motivo = aceitavel(valor, ingles, vizinhas)
+            if motivo:
+                recusas.append(f"{campo}: «{valor.strip()}» ({motivo})")
+            elif campo == "normal" and normal is None:
+                normal = valor.strip()
+            elif campo == "curta" and curta is None:
+                curta = valor.strip()
+        if normal is not None:
+            break
+    # Em fala de uma ou duas palavras o modelo mais estraga do que conserta: fica o rascunho.
+    if len(ingles.split()) < 3 or normal == rascunho:
+        normal = None
+    base = normal or rascunho
+    if curta is not None and (len(curta) >= len(base) - 1 or curta == rascunho):
+        curta = None
+    return normal, curta, recusas
