@@ -292,9 +292,12 @@ def _instavel(x):
 
 # Semelhança mínima com a voz do personagem, folga sobre os outros e limite de tom instável.
 PROPRIA, FOLGA_DE_VOZ, INSTAVEL, GUIA_INSTAVEL = .6, .05, .2, .3
+PROPRIA_NO_GRITO = .45
+# A partir desta intensidade a fala é tratada como intensa: referência emocional e guia do ator.
+INTENSA = .68
 
 
-def referencias_originais(falas, nomes, original, pasta, reserva, identidade=None):
+def referencias_originais(falas, nomes, original, pasta, reserva, identidade=None, medida=None):
     """Biblioteca de vozes por personagem e por emoção, tirada da fala original do vídeo.
 
     Como na V4: a voz clonada é a do próprio personagem, com uma gravação para a
@@ -330,8 +333,10 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
         if len(x) >= .7 * SR and nivel is not None:
             limpas.setdefault(c, []).append((x, nivel, intensidade(x), f["segment_id"]))
 
-    recusadas = set()
+    recusadas, gritos = set(), None
+    niveis = {c: float(np.median([n for _, n, _, _ in itens])) for c, itens in limpas.items()}
     if identidade is not None:
+        gritos = {}
         vetores = {c: [identidade(x) for x, *_ in itens] for c, itens in limpas.items()}
         centro = {}
         for c, vs in vetores.items():
@@ -353,6 +358,14 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
                 oscila = _instavel(item[0])
                 if propria >= PROPRIA and propria - alheia >= FOLGA_DE_VOZ and oscila <= INSTAVEL:
                     boas.append(item)
+                # Quem grita parece menos consigo mesmo. Para a referência intensa a
+                # régua é outra: menos semelhança, mas ainda mais ele do que os outros.
+                # Intensa pela mesma medida que decide o tratamento da fala; sem ela, pelo volume.
+                forte = medida[item[3]] >= INTENSA if medida and item[3] in medida \
+                    else item[1] >= niveis[c] + 4 or item[2] >= ESTILOS["tenso"]
+                if forte and propria >= PROPRIA_NO_GRITO and propria - alheia >= FOLGA_DE_VOZ \
+                        and oscila <= GUIA_INSTAVEL:
+                    gritos.setdefault(c, []).append(item[0])
                 # Para guiar a interpretação basta não ser de outra pessoa nem ter duas vozes:
                 # um grito do próprio personagem parece menos com ele e ainda é o melhor guia.
                 if propria < alheia or oscila > GUIA_INSTAVEL:
@@ -375,10 +388,12 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
     mapa, avisos = {}, []
     for c in sorted({nomes.get(f.get("character_id"), f.get("character_id")) for f in falas} - {None}):
         itens = limpas.get(c, [])
-        centro = float(np.median([n for _, n, _ in itens])) if itens else 0
-        intensa = [x for x, n, e in itens if n >= centro + 4 or e >= ESTILOS["tenso"]]
+        centro = niveis.get(c, 0.)
+        intensa = [x for x, n, e in itens if n >= centro + 4 or e >= ESTILOS["tenso"]] \
+            if gritos is None else gritos.get(c, [])
         contida = [x for x, n, e in itens if n <= centro - 4 and e < ESTILOS["tenso"]]
-        normal = [x for x, n, e in itens if abs(n - centro) < 4 and e < ESTILOS["tenso"]]
+        normal = [x for x, n, e in itens if abs(n - centro) < 4 and e < ESTILOS["tenso"]
+                  and not any(x is g for g in intensa)]
         perfil = {}
         if gravar(normal, pasta / f"{c}.natural.wav", 3) or gravar([x for x, _, _ in itens], pasta / f"{c}.natural.wav", REFERENCIA[0]):
             perfil["natural"] = f"vozes/{c}.natural.wav"
@@ -387,7 +402,7 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
                 mapa[c] = reserva[c]
                 avisos.append(f"{c} tem pouca fala limpa no original: usa a voz do Dub.")
             continue
-        if gravar(intensa, pasta / f"{c}.intensa.wav", 2.5):
+        if gravar(intensa, pasta / f"{c}.intensa.wav", 2.):
             perfil["tenso"] = perfil["urgente"] = f"vozes/{c}.intensa.wav"
         if gravar(contida, pasta / f"{c}.contida.wav", 2.5):
             perfil["contido"] = f"vozes/{c}.contida.wav"
@@ -399,8 +414,9 @@ def legenda(linhas, relatorio, destino):
     def marca(t):
         ms = round(max(0., t) * 1000)
         return f"{ms//3600000:02}:{ms//60000%60:02}:{ms//1000%60:02},{ms%1000:03}"
-    com_audio = {r["id"] for r in relatorio if r["audio"]}
-    blocos_srt = [f"{n}\n{marca(l['start'])} --> {marca(l['end'])}\n{l['target_text']}\n"
+    com_audio = {r["id"]: r["texto"] for r in relatorio if r["audio"]}
+    # A legenda mostra o que foi dito, inclusive quando o texto foi encurtado.
+    blocos_srt = [f"{n}\n{marca(l['start'])} --> {marca(l['end'])}\n{com_audio[l['segment_id']]}\n"
                   for n, l in enumerate((l for l in linhas if l["segment_id"] in com_audio), 1)]
     destino.write_text("\n".join(blocos_srt), encoding="utf-8")
 
@@ -453,7 +469,56 @@ def resumo(relatorio, avisos_voz):
         maior_aceleracao=max((r.get("taxa", 1) for r in falas), default=1),
         palavras_conferidas=sum(1 for r in falas if "palavras" in r),
         palavras_em_duvida=[r["id"] for r in falas if tem(r, "O reconhecedor ouviu")],
+        encurtadas=[r["id"] for r in falas if "texto_original" in r],
+        nao_couberam=[r["id"] for r in falas if "passa_da_janela_s" in r],
+        conflitos=[r["id"] for r in falas if r.get("conflito")],
         avisos_de_voz=avisos_voz)
+
+
+def relatorio_da_rodada(relatorio, dados, vozes, destino):
+    """O que a rodada fez, para ler sem abrir o painel: textos, velocidades, vozes e falhas."""
+    def hora(t):
+        return f"{int(t // 60)}:{t % 60:05.2f}"
+
+    def tabela(titulo, cabecalho, linhas, vazio):
+        saida = [f"## {titulo}", ""]
+        if not linhas:
+            return saida + [vazio, ""]
+        saida += ["| " + " | ".join(cabecalho) + " |", "|" + "---|" * len(cabecalho)]
+        return saida + ["| " + " | ".join(str(c).replace("|", "/") for c in l) + " |" for l in linhas] + [""]
+
+    falas = [r for r in relatorio if r["audio"]]
+    texto = ["# Relatório da rodada", "",
+             f"{dados['dubladas']} de {dados['falas']} falas dubladas. "
+             f"{len(dados['encurtadas'])} com texto encurtado, "
+             f"{sum(1 for r in falas if r.get('taxa', 1) > 1.005)} aceleradas, "
+             f"{len(dados['nao_couberam'])} passando do tempo, {len(dados['conflitos'])} em conflito com a fala seguinte, "
+             f"{len(dados['pendentes'])} sem dublagem.", ""]
+    texto += tabela("Falas encurtadas", ["Tempo", "Fala", "Texto do roteiro", "Texto dublado"],
+                    [(hora(r["inicio"]), r["id"], r["texto_original"], r["texto"]) for r in falas if "texto_original" in r],
+                    "Nenhuma.")
+    texto += tabela("Acelerações", ["Tempo", "Fala", "Velocidade", "Texto"],
+                    [(hora(r["inicio"]), r["id"], f"{r['taxa']:.2f}×".replace(".", ","), r["texto"])
+                     for r in falas if r.get("taxa", 1) > 1.005], "Nenhuma fala acelerada.")
+    texto += tabela("Referências de voz por personagem", ["Personagem", "Estilo", "Gravação"],
+                    [(c, e, v) for c, perfil in sorted(vozes.items())
+                     for e, v in sorted((perfil if isinstance(perfil, dict) else {"natural": perfil}).items())], "Nenhuma.")
+    texto += tabela("Referência e guia de cada fala", ["Tempo", "Fala", "Personagem", "Intensidade", "Referência", "Guiada pelo ator", "Tomada"],
+                    [(hora(r["inicio"]), r["id"], r["personagem"], r.get("expressao_solicitada", ""),
+                      r.get("referencia") or r.get("referencia_estilo", ""), "sim" if r.get("entonacao_guiada") else "não",
+                      r.get("tomada", "")) for r in falas], "Nenhuma.")
+    falhas = []
+    for r in relatorio:
+        for a in r["avisos"]:
+            if any(t in a for t in ("Não coube", "Conflito", "O reconhecedor ouviu", "Tom instável", "recusada",
+                                    "Excede", "Nenhuma tomada", "Janela sobreposta", "Timbre mantido")):
+                falhas.append((hora(r["inicio"]), r["id"], "sem dublagem" if not r["audio"] else "dublada", a))
+    texto += tabela("Falhas e pontos para revisar", ["Tempo", "Fala", "Situação", "O que houve"], falhas, "Nenhuma.")
+    curtas = [(hora(r["inicio"]), r["id"], r["texto"], r.get("ouvido", ""), r.get("palavras", ""))
+              for r in falas if len(r["texto"].split()) <= 2 and r.get("palavras", 1) < 1]
+    texto += tabela("Falas curtas que o reconhecedor não entendeu por inteiro", ["Tempo", "Fala", "Texto", "Ouviu", "Nota"],
+                    curtas, "Nenhuma.")
+    Path(destino).write_text("\n".join(texto), encoding="utf-8")
 
 
 def timbre_disponivel(a):
@@ -521,10 +586,11 @@ def rodar(a):
             if not modelo_pronto(a.modelo_onnx):
                 raise ValueError(f"Modelo de voz ausente em {a.modelo_onnx}. Rode: python completo.py --baixar-modelo")
             import neural_onnx
-            mapa, extras, recusadas = referencias_originais(
-                falas, nomes, original, preparo / "vozes", mapa, neural_onnx.NeuralOnnx(a.modelo_onnx).identidade)
-            avisos_voz = extras
             medida = expressoes(falas, original)
+            mapa, extras, recusadas = referencias_originais(
+                falas, nomes, original, preparo / "vozes", mapa,
+                neural_onnx.NeuralOnnx(a.modelo_onnx).identidade, medida)
+            avisos_voz = extras
             for l in linhas:
                 # Com a voz clonada, a voz do Dub não entra de reserva: trocaria de voz no meio da cena.
                 l.pop("audio_reserva", None)
@@ -533,6 +599,13 @@ def rodar(a):
                     l["guia_de_voz"] = False
                 if l["segment_id"] in medida:
                     l["expressao"] = medida[l["segment_id"]]
+                # Fala calma: referência normal e nenhum exemplo em inglês, para não trazer
+                # sotaque. Fala intensa: referência emocional e a fala do ator como guia.
+                if l.get("expressao", 0) >= INTENSA:
+                    l["estilo"] = "tenso"
+                else:
+                    l["estilo"] = "natural"
+                    l["guia_de_voz"] = False
         presentes = {l["character_id"] for l in linhas}
         mapa = {c: v for c, v in mapa.items() if c in presentes}
         avisos_voz = [a for a in avisos_voz if a.split(" ", 1)[0] in presentes]
@@ -560,7 +633,7 @@ def rodar(a):
         video=None, guia=guia, vozes=vozes, autorizo_vozes=True, tomadas=a.tomadas,
         ajustar_timbre=timbre_disponivel(a), modelo_onnx=a.modelo_onnx, device="cpu",
         entonacao=a.entonacao or not (a.sem_entonacao or a.vozes_do_dub), aceleracao_maxima=a.aceleracao_maxima,
-        conferir=conferencia(a)))
+        conferir=conferencia(a), encurtar=not a.sem_encurtar, nunca_descartar=not a.descartar))
     relatorio = json_ler(pasta / "relatorio.json")
     linhas = json_ler(pasta / "roteiro.json")
     if not any(r["audio"] for r in relatorio):
@@ -569,6 +642,7 @@ def rodar(a):
     final = mixar(pasta, fundo, ler(guia), video, linhas, relatorio)
     dados = resumo(relatorio, avisos_voz)
     json_gravar(pasta / "resumo.json", dados)
+    relatorio_da_rodada(relatorio, dados, json_ler(vozes), pasta / "relatorio.md")
     print(f"{dados['dubladas']}/{dados['falas']} falas dubladas, {dados['interpretadas']} interpretadas "
           f"({dados['entonacao_guiada']} seguindo a fala original), {dados['voz_de_reserva']} com a voz de reserva.")
     if dados["pendentes"]:
@@ -586,8 +660,12 @@ def parser():
     p.add_argument("--revisar", action="store_true", help="Só gera roteiro.json e as vozes, para conferir antes")
     p.add_argument("--roteiro", type=Path, help="Roteiro revisado, gerado antes com --revisar")
     p.add_argument("--tomadas", type=int, choices=[1, 2, 3], default=2)
-    p.add_argument("--aceleracao-maxima", type=float, default=1.2, metavar="X",
-                   help="Último recurso quando nada cabe em 1,08× (padrão 1.2)")
+    p.add_argument("--aceleracao-maxima", type=float, default=LIMITE, metavar="X",
+                   help="Experimental: até quanto acelerar a fala (padrão 1.08, máximo 1.3)")
+    p.add_argument("--sem-encurtar", action="store_true",
+                   help="Não tentar versões mais curtas do texto quando a fala não cabe")
+    p.add_argument("--descartar", action="store_true",
+                   help="Deixar sem dublagem a fala que não cabe, em vez de pô-la com o conflito avisado")
     p.add_argument("--entonacao", action="store_true",
                    help="Com --vozes-do-dub: a fala original guia a melodia. Pode trazer sotaque estrangeiro")
     p.add_argument("--sem-entonacao", action="store_true",

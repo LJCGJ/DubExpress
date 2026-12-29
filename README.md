@@ -42,7 +42,8 @@ Precisa do [Python 3.12 x64](https://www.python.org/downloads/windows/) com o Py
 
 - `dublado.pt-BR.mp4` — a dublagem com o fundo do vídeo, o áudio original em outra faixa e a legenda em português.
 - `painel.html` — cada fala com a voz original, as tomadas e a escolhida.
-- `resumo.json` — quantas falas foram interpretadas, quantas usaram a voz de reserva e quais ficaram sem dublagem.
+- `relatorio.md` — o que a rodada fez: textos encurtados, acelerações, referências usadas e falhas para revisar.
+- `resumo.json` — os mesmos números, para comparar rodadas.
 
 O MP4 do Dub, com as vozes Kokoro e Piper, continua sendo gerado ao lado, para comparar.
 
@@ -65,20 +66,28 @@ Como a referência está em outro idioma, parte da pronúncia dela passa para o 
 
 **Suas gravações no lugar das do vídeo.** `--vozes vozes.json` usa gravações suas ou autorizadas, em PT-BR, como em `dub.py`. Os nomes são os `character_id` do roteiro gerado por `--revisar`.
 
-**A interpretação segue o ator, fala por fala.** Com as vozes do vídeo, a primeira tomada de cada fala usa como exemplo a própria fala original (com as vizinhas do mesmo personagem, até dar 3 s), e por isso herda o ritmo e a melodia daquela fala. Essa tomada tem a vez sobre as outras, desde que caiba e diga o texto. A intensidade de cada fala (`expressao`, de 0,3 a 1) é medida contra o normal do personagem no vídeo inteiro: volume e tom acima da mediana dele sobem o valor. Desligue a guia com `--sem-entonacao`. Com `--vozes-do-dub` ela fica desligada, porque traria sotaque estrangeiro a uma voz em português; `--entonacao` liga assim mesmo.
+**Fala calma e fala intensa são tratadas de formas diferentes.** A intensidade de cada fala (`expressao`, de 0,3 a 1) é medida contra o normal do personagem no vídeo inteiro: volume e tom acima da mediana dele sobem o valor.
 
-A voz do Dub não entra de reserva quando as vozes são as do vídeo: trocaria de voz no meio da cena. A fala que não cabe é acelerada até `--aceleracao-maxima` ou fica sem dublagem.
+- Fala calma (abaixo de 0,68): usa a referência normal do personagem e nenhum exemplo da fala original. Assim o sotaque do idioma original entra menos.
+- Fala intensa: usa a referência intensa do personagem e a própria fala do ator como guia da primeira tomada, que tem a vez quando cabe e diz o texto.
+- Fala de uma ou duas palavras: pelo menos três tomadas, e fica a que o reconhecedor entendeu melhor.
+
+A referência intensa aceita falas menos parecidas com a voz típica do personagem, porque quem grita soa diferente de si mesmo, mas a fala ainda precisa parecer mais com ele do que com os outros. `--sem-entonacao` desliga a guia do ator. A voz do Dub não entra de reserva quando as vozes são as do vídeo: trocaria de voz no meio da cena.
 
 **Palavras conferidas.** O sintetizador às vezes troca ou engole palavras: num teste, "minha avó" saiu "minha árvore". Um reconhecedor de fala ouve cada tomada e compara com o roteiro. Em frases de três palavras ou mais, a tomada que não diz o texto perde para a que diz; se nenhuma diz, o programa gera mais uma; se ainda assim nenhuma serve, entra a voz do Dub. Frases de uma ou duas palavras não são julgadas, porque o reconhecedor erra demais nelas. O relatório guarda a nota (`palavras`) e o que foi ouvido (`ouvido`). Desligue com `--sem-conferencia`.
 
-**Encaixe: a boca do ator vem primeiro.** O programa para na primeira etapa que serve.
+**Encaixe: nenhuma fala é descartada.** O programa para na primeira etapa que serve.
 
-1. A tomada dentro da voz original, até 1,08×.
-2. A mesma, acelerada até `--aceleracao-maxima` (padrão 1,2), ainda terminando junto com o ator. O painel avisa.
-3. Só então usando o silêncio depois da fala (até 0,3 s, sem encostar na seguinte), até 1,08× e depois até o teto.
-4. Com `--vozes-do-dub`, a voz do Dub para aquela fala, como reserva.
+1. A tomada dentro da voz original, até 1,08× (`--aceleracao-maxima`, experimental, vai até 1,3).
+2. A mesma, usando o silêncio depois da fala (até 0,3 s, sem encostar na seguinte).
+3. O texto encurtado. `encurtar.py` gera versões mais curtas por regras do português falado: contrações ("está" vira "tá"), muletas do começo ("Sim,", "Bem,"), o sujeito que o verbo já indica e o vocativo do fim. As duas mais curtas são sintetizadas e passam pelas etapas 1 e 2. O texto original fica no relatório e a legenda mostra o que foi dito.
+4. Se nem assim couber, a fala entra inteira, começando com o ator e seguindo além da janela. O relatório diz quanto ela passa do tempo e, se entrar na fala seguinte, marca o conflito para revisão.
 
-Em cada etapa, a tomada que segue a fala original e diz o texto tem a vez. Antes disso, num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha, sem começar a mais de 0,8 s de onde o ator começou. Se nada servir, a fala fica sem dublagem e aparece em `pendentes`: o código de saída é 2 e o MP4 existe.
+Antes disso, num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha, sem começar a mais de 0,8 s de onde o ator começou. `--sem-encurtar` pula a etapa 3 e `--descartar` troca a etapa 4 pelo silêncio. As regras de encurtar não reescrevem a frase: quando elas não bastam, o conserto é revisar o texto.
+
+### Relatório da rodada
+
+`relatorio.md` resume o que foi feito, sem precisar abrir o painel: falas encurtadas (texto do roteiro e texto dublado), acelerações, referências de voz por personagem, a referência e a guia de cada fala, e as falhas para revisar (falas que passaram do tempo, conflitos com a fala seguinte, palavras em dúvida, tom instável). `resumo.json` traz os mesmos números para comparar rodadas.
 
 ### Revisar o roteiro antes de gastar tempo com voz
 

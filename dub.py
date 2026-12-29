@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 from conferir import CORTE, LIMPA
-from motor import ff, ler, salvar, recorte, posicionar, intensidade, SR, rms, blocos, LIMITE
+from motor import ff, ler, salvar, recorte, posicionar, intensidade, SR, rms, blocos, LIMITE, dinamica, tempo
 
 ESTILOS = {"contido": .36, "natural": .48, "curioso": .56, "tenso": .62, "urgente": .72}
 
@@ -228,7 +228,9 @@ def escolher_pelas_palavras(opcoes, reserva, notas, julgavel, n, guia, teto, pre
     primeiras = [o for o in (limpas if notas else certas) if o[0] in preferidas]
     # Primeiro quem termina junto com a boca do ator: as que seguem a fala
     # original, depois as outras. Só então vale avançar sobre o silêncio.
-    for grupo in (primeiras, limpas if notas else certas):
+    # Em frase curta a nota não reprova, mas ordena: a mais clara primeiro.
+    medias = [o for o in certas if notas.get(o[0], 0) >= CORTE] if notas and not julgavel else []
+    for grupo in (primeiras, limpas if notas else certas, medias):
         if grupo:
             try:
                 return escolher_com_folga(grupo, [], n, guia, teto, so_na_boca=True)
@@ -346,6 +348,7 @@ def executar(a):
         total = max(total, len(original))
     if not a.roteiro:
         trilha = np.zeros(total, "f")
+        sobras = np.zeros(total, "f")
         (pasta/"trechos").mkdir()
     relatorio = []
     fim_anterior = 0
@@ -397,8 +400,11 @@ def executar(a):
             medida = l.get("expressao")
             if medida is not None and (type(medida) not in (int, float) or not .3 <= medida <= 1):
                 raise ValueError(f"{i} tem expressao inválida. Use de 0.3 a 1.")
-            if estilo == "auto" and medida is not None:
+            if estilo not in ESTILOS and estilo != "auto":
+                raise ValueError(f"Estilo não reconhecido: {estilo}")
+            if medida is not None:
                 # Intensidade medida contra o normal do personagem no vídeo inteiro.
+                # O estilo, quando definido, continua escolhendo a referência.
                 ex = float(medida)
             elif estilo == "auto":
                 ex = intensidade(fala_original) if fala_original is not None \
@@ -408,21 +414,33 @@ def executar(a):
             else:
                 raise ValueError(f"Estilo não reconhecido: {estilo}")
             expressoes, notas, ouvidos, guiadas = {}, {}, {}, set()
-            opcoes = []
+            perfil = refs.get(r["personagem"]) if a.neural else None
             if a.neural:
                 if not texto:
                     raise ValueError("Texto PT-BR vazio")
-                perfil = refs.get(r["personagem"])
                 ref, usado = referencia_da_fala(perfil, estilo, texto, ex)
                 r["referencia_estilo"] = usado
+                r["referencia"] = Path(ref).name if ref else None
                 if ref and any(ref in outro.values() for c, outro in refs.items()
                                if c != r["personagem"]):
                     avisos.append("Gravação compartilhada por personagens diferentes. Confira o timbre.")
                 r["expressao_solicitada"] = ex
                 entonacao = guia_de_entonacao(original, linhas, k) \
                     if a.entonacao and original is not None else None
-                for j in range(a.tomadas):
-                    nome = f"{i}_t{j+1}"
+            reserva = []
+            if a.neural and l.get("audio_reserva"):
+                p = Path(l["audio_reserva"])
+                if p.is_file():
+                    reserva = [("reserva", ler(p))]
+
+            def gravar(dito, marca):
+                """Tomadas de um texto. `marca` separa as do texto encurtado."""
+                opcoes = []
+                curta = len(dito.split()) <= 2
+                # Fala curta é onde o sintetizador mais erra: ao menos três tomadas para escolher.
+                quantas = max(a.tomadas, 3) if curta and conferente else a.tomadas
+                for j in range(quantas):
+                    nome = f"{i}{marca}_t{j+1}"
                     intensidade_j = round(float(np.clip(ex + [0, -.07, .06][j], .30,
                                                         1. if medida is not None else .80)), 2)
                     expressoes[nome] = intensidade_j
@@ -432,31 +450,30 @@ def executar(a):
                     if extra:
                         guiadas.add(nome)
                     try:
-                        x = sintetizador.gerar(texto, ref, intensidade_j,
-                                               pasta/"trechos"/f"{nome}.wav", 101 + 3*k+j, **extra)
+                        x = sintetizador.gerar(dito, ref, intensidade_j,
+                                               pasta/"trechos"/f"{nome}.wav", 101 + 3*k+j + 50*len(marca), **extra)
                     except ValueError as err:
                         avisos.append(f"{nome} recusada. {err}")
                         continue
                     opcoes.append((nome, x))
                     if conferente:
-                        notas[nome], ouvidos[nome] = conferente.conferir(x, texto)
+                        notas[nome], ouvidos[nome] = conferente.conferir(x, dito)
                 # Frases de três palavras ou mais: se o reconhecedor não ouviu o
                 # texto em nenhuma tomada, tenta mais uma, sem a guia.
-                julgavel = conferente and len(texto.split()) >= 3
-                if julgavel and opcoes and max(notas.values()) < CORTE:
-                    nome = f"{i}_t{a.tomadas+1}"
+                if conferente and not curta and len(dito.split()) >= 3 and opcoes \
+                        and max(notas[o[0]] for o in opcoes) < CORTE:
+                    nome = f"{i}{marca}_t{quantas+1}"
                     expressoes[nome] = round(float(np.clip(ex - .1, .30, .80)), 2)
                     try:
-                        x = sintetizador.gerar(texto, ref, expressoes[nome],
-                                               pasta/"trechos"/f"{nome}.wav", 977 + 3*k)
+                        x = sintetizador.gerar(dito, ref, expressoes[nome],
+                                               pasta/"trechos"/f"{nome}.wav", 977 + 3*k + 50*len(marca))
                         opcoes.append((nome, x))
-                        notas[nome], ouvidos[nome] = conferente.conferir(x, texto)
+                        notas[nome], ouvidos[nome] = conferente.conferir(x, dito)
                     except ValueError as err:
                         avisos.append(f"{nome} recusada. {err}")
-                if not opcoes and not l.get("audio_reserva"):
-                    raise ValueError("Nenhuma tomada neural utilizável.")
-                avisos.append("Confira pronúncia, palavras e interpretação")
-            else:
+                return opcoes
+
+            def arquivos_prontos():
                 if a.wavs:
                     arquivos = [a.wavs/f"{i}.wav", *sorted(a.wavs.glob(f"{i}_t*.wav"))]
                 elif fonte.is_dir() and not l.get("pending_audio"):
@@ -464,39 +481,84 @@ def executar(a):
                     arquivos = [fonte/"audio_cache"/f"{h}.wav"] if re.fullmatch(r"[\w-]+", h) else []
                 else:
                     arquivos = []
-                for p in arquivos:
-                    if p.is_file():
-                        opcoes.append((p.stem, ler(p)))
-            oscilantes = set()
-            if a.neural and medir_tom:
-                oscilantes = {nome_ for nome_, x_ in opcoes if medir_tom(x_) > OSCILA}
-            reserva = []
-            if a.neural and l.get("audio_reserva"):
-                p = Path(l["audio_reserva"])
-                if p.is_file():
-                    reserva = [("reserva", ler(p))]
-            try:
-                argumentos = (reserva, notas, len(texto.split()) >= 3, n, g, a.aceleracao_maxima, guiadas)
+                return [(p.stem, ler(p)) for p in arquivos if p.is_file()]
+
+            def decidir(opcoes, dito):
+                oscilantes = set()
+                if a.neural and medir_tom:
+                    oscilantes = {nome_ for nome_, x_ in opcoes if medir_tom(x_) > OSCILA}
+                argumentos = (reserva, notas, len(dito.split()) >= 3, n, g, a.aceleracao_maxima, guiadas)
                 # Tomada que pula de grave para agudo perde a vez para uma de tom firme.
                 firmes = [o for o in opcoes if o[0] not in oscilantes]
                 try:
                     if not firmes or len(firmes) == len(opcoes):
                         raise ValueError
-                    (_, nome, x, y, info, alertas), extras = escolher_pelas_palavras(firmes, *argumentos)
+                    return escolher_pelas_palavras(firmes, *argumentos)
                 except ValueError:
-                    (_, nome, x, y, info, alertas), extras = escolher_pelas_palavras(opcoes, *argumentos)
+                    (c, nome, x, y, info, alertas), extras = escolher_pelas_palavras(opcoes, *argumentos)
                     if nome in oscilantes:
                         extras = extras + ["Tom instável nesta tomada. Ouça no painel."]
-                if nome in guiadas:
-                    r["entonacao_guiada"] = True
-                if nome in notas:
-                    r["palavras"], r["ouvido"] = notas[nome], ouvidos[nome]
-                    if extras and extras[-1] == DUVIDA:
-                        extras[-1] = f"{DUVIDA}: «{ouvidos[nome]}»"
-            except ValueError:
-                if opcoes:
-                    salvar(pasta/"trechos"/f"{i}_antes.wav", opcoes[0][1])
-                raise
+                    return (c, nome, x, y, info, alertas), extras
+
+            # 1. O texto do roteiro. 2. Se não couber, versões mais curtas dele.
+            # 3. Se ainda não couber, a fala entra assim mesmo e o conflito fica avisado.
+            tentativas = [(texto, "")]
+            if a.neural and getattr(a, "encurtar", False):
+                from encurtar import versoes
+                tentativas += [(v, f"_c{m+1}") for m, v in enumerate(versoes(texto)[-2:])]
+            todas, sobra, erro = [], None, None
+            for dito, marca in tentativas:
+                opcoes = gravar(dito, marca) if a.neural else arquivos_prontos()
+                todas += [(o, dito) for o in opcoes]
+                if a.neural and not opcoes and not reserva:
+                    erro = erro or ValueError("Nenhuma tomada neural utilizável.")
+                    continue
+                try:
+                    (_, nome, x, y, info, alertas), extras = decidir(opcoes, dito)
+                except ValueError as err:
+                    erro = erro or err
+                    continue
+                if dito != texto:
+                    r.update(texto_original=texto, texto=dito)
+                    extras = extras + [f"Texto encurtado para caber. Era: «{texto}»"]
+                break
+            else:
+                if not (todas and getattr(a, "nunca_descartar", False)):
+                    if todas:
+                        salvar(pasta/"trechos"/f"{i}_antes.wav", todas[0][0][1])
+                    raise erro or ValueError("Nenhuma tomada. Forneça WAV ou ative a síntese.")
+                # Nunca descartar: entra a tomada mais curta que diz o texto, do texto mais
+                # curto, começando com o ator e seguindo além da janela.
+                def ordem(item):
+                    (nome_, x_), dito_ = item
+                    return (notas.get(nome_, 1) < CORTE and len(dito_.split()) >= 3, len(recorte(x_)))
+                (nome, x), dito = min(todas, key=ordem)
+                fala = recorte(x)
+                taxa = min(a.aceleracao_maxima, max(1., len(fala) / n))
+                fala = dinamica(tempo(fala, taxa) if taxa > 1.005 else fala, g)
+                proxima = round(linhas[k+1]["start"]*SR) if k + 1 < len(linhas) else total
+                passa = (ini + len(fala) - fim) / SR
+                invade = (ini + len(fala) - proxima) / SR
+                y = np.zeros(n, "f")
+                y[:min(n, len(fala))] = fala[:n]
+                sobra = fala[n:]
+                info = dict(taxa=round(float(taxa), 4), passa_da_janela_s=round(passa, 2),
+                            folga_ms=-round(passa*1000), blocos=len(blocos(fala)))
+                alertas = []
+                extras = [f"Não coube: passa {passa:.2f} s do tempo da fala.".replace(".", ",", 1)]
+                if invade > 0:
+                    extras.append(f"Conflito: entra {invade:.2f} s na fala seguinte. Revise o texto.".replace(".", ",", 1))
+                    r["conflito"] = True
+                if dito != texto:
+                    r.update(texto_original=texto, texto=dito)
+                    extras.append(f"Texto encurtado para caber. Era: «{texto}»")
+            if a.neural:
+                avisos.append("Confira pronúncia, palavras e interpretação")
+            if nome in guiadas:
+                r["entonacao_guiada"] = True
+            if nome in notas:
+                r["palavras"], r["ouvido"] = notas[nome], ouvidos[nome]
+                extras = [f"{DUVIDA}: «{ouvidos[nome]}»" if e == DUVIDA else e for e in extras]
             avisos.extend(alertas + extras)
             if g is not None:
                 bb = blocos(g, pausa=24)
@@ -510,6 +572,11 @@ def executar(a):
             salvar(pasta/"trechos"/f"{i}_antes.wav", x)
             salvar(pasta/"trechos"/f"{i}_depois.wav", y)
             trilha[ini:fim] = y
+            if sobra is not None and len(sobra):
+                # O que passa da janela vai para uma pista à parte: a fala seguinte
+                # escreve na janela dela sem apagar este fim.
+                ate = min(total, fim + len(sobra))
+                sobras[fim:ate] += sobra[:ate-fim]
             # Só a montagem bem-sucedida ocupa a janela. Uma recusa não bloqueia a próxima.
             fim_anterior = fim
             r.update(info, tomada=nome, bruto_ms=round(len(x)*1000/SR), audio=True)
@@ -526,7 +593,9 @@ def executar(a):
     if quant and a.ajustar_timbre:
         filtros, elegiveis = perfis(linhas, relatorio, trilha, original)
         for l, r in zip(linhas, relatorio):
-            if not r["audio"]:
+            if not r["audio"] or "passa_da_janela_s" in r:
+                # A fala que passa da janela tem o fim em outra pista: ajustar só o
+                # começo mudaria o tom no meio dela.
                 continue
             ini, fim = (round(l[k]*SR) for k in ("start", "end"))
             filtro = filtros.get(r["personagem"])
@@ -543,6 +612,7 @@ def executar(a):
             trilha[ini:fim] = y
             salvar(pasta/"trechos"/f"{r['id']}_depois.wav", y)
     if quant:
+        trilha += sobras
         pico = max(1., float(np.max(np.abs(trilha)))/.97)
         trilha /= pico
         salvar(pasta/"previa.wav", trilha)
@@ -581,6 +651,10 @@ def parser():
     p.add_argument("--modelo-onnx", type=Path, help="Pasta local do Chatterbox Multilingual ONNX (CPU)")
     p.add_argument("--entonacao", action="store_true",
                    help="Com --modelo-onnx e guia, a fala original orienta o ritmo e a melodia")
+    p.add_argument("--encurtar", action="store_true",
+                   help="Se a fala não couber, tentar versões mais curtas do texto")
+    p.add_argument("--nunca-descartar", action="store_true",
+                   help="A fala que não cabe entra assim mesmo, com o conflito avisado")
     p.add_argument("--conferir", type=Path, metavar="PASTA",
                    help="Reconhecedor que confere as palavras de cada tomada (requirements-conferencia.txt)")
     p.add_argument("--aceleracao-maxima", type=float, default=LIMITE, metavar="X",
