@@ -171,7 +171,7 @@ class ProjetoFalso(unittest.TestCase):
 
     def test_quando_a_interpretada_nao_cabe_entra_a_voz_do_dub(self):
         # 4 s não cabem em 1,6 s nem a 1,2×. A reserva de 0,9 s cabe.
-        codigo, saida, _ = self.rodar("--tomadas", 1, "--ate", 2.5, tomada=lambda t: som(4000))
+        codigo, saida, _ = self.rodar("--tomadas", 1, "--ate", 2.5, "--vozes-do-dub", tomada=lambda t: som(4000))
         self.assertEqual(codigo, 0)
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual((resumo["dubladas"], resumo["interpretadas"], resumo["voz_de_reserva"]), (1, 0, 1))
@@ -194,7 +194,7 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual([c["estilo"] for c in self.chamadas], [True, False, False])
 
     def test_se_todas_erram_o_texto_entra_a_voz_do_dub(self):
-        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, .3, .1])
+        codigo, saida, _ = self.rodar("--de", 5, "--vozes-do-dub", notas=[.2, .3, .1])
         self.assertEqual(codigo, 0)
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual((resumo["voz_de_reserva"], resumo["palavras_em_duvida"]), (1, []))
@@ -228,13 +228,33 @@ class ProjetoFalso(unittest.TestCase):
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
         self.assertEqual(r["tomada"], "SEG_0003_t2")
 
-    def test_por_padrao_a_fala_original_nao_guia_a_pronuncia(self):
+    def test_com_as_vozes_do_dub_a_fala_original_nao_guia_a_pronuncia(self):
         # O exemplo que o modelo imita é a voz em português, nunca a fala estrangeira.
-        codigo, saida, _ = self.rodar("--tomadas", 2)
+        codigo, saida, _ = self.rodar("--tomadas", 2, "--vozes-do-dub")
         self.assertEqual(codigo, 0)
         self.assertFalse(any(c["estilo"] for c in self.chamadas))
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual(resumo["entonacao_guiada"], 0)
+
+    def test_com_a_voz_clonada_a_tomada_que_segue_o_ator_tem_a_vez(self):
+        # As duas tomadas cabem e dizem o texto. Fica a primeira, guiada pela fala original.
+        codigo, saida, _ = self.rodar("--tomadas", 2, notas=[1., 1.] * 3)
+        self.assertEqual(codigo, 0)
+        self.assertEqual([c["estilo"] for c in self.chamadas], [True, False] * 3)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))
+        self.assertTrue(all(x["tomada"].endswith("_t1") and x["entonacao_guiada"] for x in r))
+        # E a voz do Dub não entra de reserva: trocaria de voz no meio da cena.
+        self.assertFalse(any("audio_reserva" in l for l in json.loads((saida / "roteiro.json").read_text(encoding="utf-8"))))
+
+    def test_expressao_mede_a_fala_contra_o_normal_do_personagem(self):
+        partes, falas = [], []
+        for n, nivel in enumerate([.1, .1, .1, .1, .5, .02]):
+            partes += [silencio(200), som(1000, 200, nivel)]
+            falas.append(dict(segment_id=f"S{n}", character_id="C1", start=n * 1.2 + .2, end=n * 1.2 + 1.2))
+        e = completo.expressoes(falas, np.concatenate(partes))
+        self.assertGreater(e["S4"], e["S0"] + .2)
+        self.assertLess(e["S5"], e["S0"] - .1)
+        self.assertTrue(all(.3 <= v <= 1 for v in e.values()))
 
     def test_por_padrao_o_tom_da_voz_segue_o_da_fala_original(self):
         # Original a 140 Hz na segunda fala; a tomada sai a 180 Hz. O ajuste aproxima, até 1,7 semitom.

@@ -65,7 +65,9 @@ Como a referência está em outro idioma, parte da pronúncia dela passa para o 
 
 **Suas gravações no lugar das do vídeo.** `--vozes vozes.json` usa gravações suas ou autorizadas, em PT-BR, como em `dub.py`. Os nomes são os `character_id` do roteiro gerado por `--revisar`.
 
-**Entonação guiada, experimental.** Com `--entonacao`, a fala original de cada linha serve de exemplo para a primeira tomada. A melodia fica mais próxima do vídeo, mas o sotaque do idioma original pode passar para o português. Fica desligada por padrão.
+**A interpretação segue o ator, fala por fala.** Com as vozes do vídeo, a primeira tomada de cada fala usa como exemplo a própria fala original (com as vizinhas do mesmo personagem, até dar 3 s), e por isso herda o ritmo e a melodia daquela fala. Essa tomada tem a vez sobre as outras, desde que caiba e diga o texto. A intensidade de cada fala (`expressao`, de 0,3 a 1) é medida contra o normal do personagem no vídeo inteiro: volume e tom acima da mediana dele sobem o valor. Desligue a guia com `--sem-entonacao`. Com `--vozes-do-dub` ela fica desligada, porque traria sotaque estrangeiro a uma voz em português; `--entonacao` liga assim mesmo.
+
+A voz do Dub não entra de reserva quando as vozes são as do vídeo: trocaria de voz no meio da cena. A fala que não cabe é acelerada até `--aceleracao-maxima` ou fica sem dublagem.
 
 **Palavras conferidas.** O sintetizador às vezes troca ou engole palavras: num teste, "minha avó" saiu "minha árvore". Um reconhecedor de fala ouve cada tomada e compara com o roteiro. Em frases de três palavras ou mais, a tomada que não diz o texto perde para a que diz; se nenhuma diz, o programa gera mais uma; se ainda assim nenhuma serve, entra a voz do Dub. Frases de uma ou duas palavras não são julgadas, porque o reconhecedor erra demais nelas. O relatório guarda a nota (`palavras`) e o que foi ouvido (`ouvido`). Desligue com `--sem-conferencia`.
 

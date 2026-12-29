@@ -248,6 +248,40 @@ def _nivel(x):
     return 20 * np.log10(max(float(np.median(forte)), 1e-5)) if len(forte) >= 10 else None
 
 
+def expressoes(falas, original):
+    """Quanto cada fala foge do normal do seu personagem, de 0,3 (contida) a 1 (aos gritos).
+
+    Compara o volume e o tom da fala com a mediana do personagem no vídeo inteiro.
+    Uma fala gritada num personagem calmo vale mais que a mesma fala em quem só grita.
+    """
+    try:
+        from timbre import _tom
+    except ImportError:
+        _tom = lambda x: None  # noqa: E731
+    medidas = {}
+    for f in falas:
+        x = original[round(f["start"] * SR):round(f["end"] * SR)]
+        nivel = _nivel(x) if len(x) >= .3 * SR else None
+        if nivel is not None and not f.get("overlapped"):
+            tom = _tom(x)
+            medidas.setdefault(f.get("character_id"), []).append(
+                (f["segment_id"], nivel, 12 * np.log2(tom) if tom else None))
+    saida = {}
+    for itens in medidas.values():
+        niveis = np.array([n for _, n, _ in itens])
+        tons = np.array([t for _, _, t in itens if t is not None])
+        if len(niveis) < 4:
+            continue
+        dn = max(float(np.std(niveis)), 2.)
+        dt = max(float(np.std(tons)), 1.5) if len(tons) >= 4 else None
+        for i, n, t in itens:
+            z = (n - np.median(niveis)) / dn
+            if dt and t is not None:
+                z = .6 * z + .4 * (t - np.median(tons)) / dt
+            saida[i] = round(float(np.clip(.55 + .2 * z, .3, 1.)), 2)
+    return saida
+
+
 def referencias_originais(falas, nomes, original, pasta, reserva):
     """Biblioteca de vozes por personagem e por emoção, tirada da fala original do vídeo.
 
@@ -438,6 +472,12 @@ def rodar(a):
             original = np.frombuffer(ff("-i", guia, "-ar", SR, "-ac", 1, "-f", "f32le", "-"), "<f4")
             mapa, extras = referencias_originais(falas, nomes, original, preparo / "vozes", mapa)
             avisos_voz = extras
+            medida = expressoes(falas, original)
+            for l in linhas:
+                # Com a voz clonada, a voz do Dub não entra de reserva: trocaria de voz no meio da cena.
+                l.pop("audio_reserva", None)
+                if l["segment_id"] in medida:
+                    l["expressao"] = medida[l["segment_id"]]
         presentes = {l["character_id"] for l in linhas}
         mapa = {c: v for c, v in mapa.items() if c in presentes}
         avisos_voz = [a for a in avisos_voz if a.split(" ", 1)[0] in presentes]
@@ -464,7 +504,7 @@ def rodar(a):
         fonte=a.roteiro, saida=pasta, neural=True, roteiro=False, wavs=None, limite=None,
         video=None, guia=guia, vozes=vozes, autorizo_vozes=True, tomadas=a.tomadas,
         ajustar_timbre=timbre_disponivel(a), modelo_onnx=a.modelo_onnx, device="cpu",
-        entonacao=a.entonacao, aceleracao_maxima=a.aceleracao_maxima,
+        entonacao=a.entonacao or not (a.sem_entonacao or a.vozes_do_dub), aceleracao_maxima=a.aceleracao_maxima,
         conferir=conferencia(a)))
     relatorio = json_ler(pasta / "relatorio.json")
     linhas = json_ler(pasta / "roteiro.json")
@@ -494,7 +534,9 @@ def parser():
     p.add_argument("--aceleracao-maxima", type=float, default=1.2, metavar="X",
                    help="Último recurso quando nada cabe em 1,08× (padrão 1.2)")
     p.add_argument("--entonacao", action="store_true",
-                   help="Experimental: a fala original guia a melodia. Pode trazer sotaque estrangeiro")
+                   help="Com --vozes-do-dub: a fala original guia a melodia. Pode trazer sotaque estrangeiro")
+    p.add_argument("--sem-entonacao", action="store_true",
+                   help="Não usar a fala original de cada linha como guia da interpretação")
     p.add_argument("--vozes", type=Path, help="vozes.json com gravações suas ou autorizadas, no lugar das vozes do Dub")
     p.add_argument("--reconhecedor", type=Path, help="Pasta do reconhecedor (padrão: whisper-small ao lado do modelo de voz)")
     p.add_argument("--sem-conferencia", action="store_true", help="Não conferir as palavras de cada tomada")

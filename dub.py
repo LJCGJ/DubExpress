@@ -210,7 +210,7 @@ def escolher_com_folga(opcoes, reserva, n, guia, teto):
 DUVIDA = "O reconhecedor ouviu outra coisa"
 
 
-def escolher_pelas_palavras(opcoes, reserva, notas, julgavel, n, guia, teto):
+def escolher_pelas_palavras(opcoes, reserva, notas, julgavel, n, guia, teto, preferidas=()):
     """Como `escolher_com_folga`, dando a vez primeiro às tomadas que dizem o texto.
 
     1. as que o reconhecedor ouviu sem tropeço (em qualquer frase: desempata);
@@ -220,6 +220,13 @@ def escolher_pelas_palavras(opcoes, reserva, notas, julgavel, n, guia, teto):
     """
     certas = [o for o in opcoes if notas.get(o[0], 1) >= CORTE] if julgavel and notas else opcoes
     limpas = [o for o in certas if notas.get(o[0], 0) >= LIMPA]
+    # As que seguem a fala original têm a vez, desde que digam o texto.
+    primeiras = [o for o in (limpas if notas else certas) if o[0] in preferidas]
+    if primeiras and len(primeiras) < len(opcoes):
+        try:
+            return escolher_com_folga(primeiras, [], n, guia, teto)
+        except ValueError:
+            pass
     if limpas and len(limpas) < len(opcoes):
         try:
             return escolher_com_folga(limpas, [], n, guia, teto)
@@ -370,14 +377,20 @@ def executar(a):
                     fala_original = original[gi:gf]
                     g = None if movida else fala_original
                     salvar(pasta/"trechos"/f"{i}_guia.wav", fala_original)
-            if estilo == "auto":
+            medida = l.get("expressao")
+            if medida is not None and (type(medida) not in (int, float) or not .3 <= medida <= 1):
+                raise ValueError(f"{i} tem expressao inválida. Use de 0.3 a 1.")
+            if estilo == "auto" and medida is not None:
+                # Intensidade medida contra o normal do personagem no vídeo inteiro.
+                ex = float(medida)
+            elif estilo == "auto":
                 ex = intensidade(fala_original) if fala_original is not None \
                     else (.64 if texto.endswith("!") else .50)
             elif estilo in ESTILOS:
                 ex = ESTILOS[estilo]
             else:
                 raise ValueError(f"Estilo não reconhecido: {estilo}")
-            expressoes, notas, ouvidos = {}, {}, {}
+            expressoes, notas, ouvidos, guiadas = {}, {}, {}, set()
             opcoes = []
             if a.neural:
                 if not texto:
@@ -393,13 +406,14 @@ def executar(a):
                     if a.entonacao and original is not None else None
                 for j in range(a.tomadas):
                     nome = f"{i}_t{j+1}"
-                    intensidade_j = round(float(np.clip(ex + [0, -.07, .06][j], .30, .80)), 2)
+                    intensidade_j = round(float(np.clip(ex + [0, -.07, .06][j], .30,
+                                                        1. if medida is not None else .80)), 2)
                     expressoes[nome] = intensidade_j
                     # A segunda tomada fica sem a guia: costuma sair mais curta
                     # e serve quando a guiada não cabe.
                     extra = {"estilo": entonacao} if entonacao is not None and j != 1 else {}
                     if extra:
-                        r["entonacao_guiada"] = True
+                        guiadas.add(nome)
                     try:
                         x = sintetizador.gerar(texto, ref, intensidade_j,
                                                pasta/"trechos"/f"{nome}.wav", 101 + 3*k+j, **extra)
@@ -443,7 +457,9 @@ def executar(a):
                     reserva = [("reserva", ler(p))]
             try:
                 (_, nome, x, y, info, alertas), extras = escolher_pelas_palavras(
-                    opcoes, reserva, notas, len(texto.split()) >= 3, n, g, a.aceleracao_maxima)
+                    opcoes, reserva, notas, len(texto.split()) >= 3, n, g, a.aceleracao_maxima, guiadas)
+                if nome in guiadas:
+                    r["entonacao_guiada"] = True
                 if nome in notas:
                     r["palavras"], r["ouvido"] = notas[nome], ouvidos[nome]
                     if extras and extras[-1] == DUVIDA:
