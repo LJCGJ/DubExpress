@@ -30,6 +30,37 @@ A CLI usa a CPU para transcrever o inglês, traduzir, atribuir vozes e montar o 
 
 O padrão é -Qualidade medio para separar a voz original do fundo. Use minimo para consumir menos memória com o áudio original atenuado, ou alto para aumentar a precisão da transcrição. Ao trocar o nível, faça a primeira execução com internet. A opção -Voz auto mantém o elenco. Para narrador único, experimente -Voz pm_alex, -Voz pm_santa ou -Voz pf_dora. Para a melhor compatibilidade com MP4, prefira entradas H.264 com AAC.
 
+### Revisar e redublar sem instalar outro programa
+
+Use a pasta **projeto** da execução. Para escolher a mais recente com roteiro salvo, rode na raiz do DubExpress
+
+~~~powershell
+$p = (Get-ChildItem .\resultados -Recurse -File -Filter segments.json |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1).DirectoryName
+.\Dublar.ps1 -Projeto $p -Offline
+.\Dublar.ps1 -Projeto $p -Acao Duvidas -Offline
+.\Dublar.ps1 -Projeto $p -Acao Comparar -Fala 1 -Offline
+~~~
+
+Confira o título, o personagem e o número da fala antes de editar. Comparar gera um HTML com áudio e medidas das mixagens da última exportação para uma fala de até 15 segundos. Elenco mede a semelhança vocal por personagem e Perfil mostra a sugestão de ajuste sem aplicá-la. Dependem de áudio disponível e modelos locais. Vozes lista o catálogo instalado.
+
+~~~powershell
+.\Dublar.ps1 -Projeto $p -Acao Elenco -Offline
+.\Dublar.ps1 -Projeto $p -Acao Perfil -Personagem CHAR_001 -Offline
+.\Dublar.ps1 -Projeto $p -Acao Vozes -Offline
+~~~
+
+Os exemplos abaixo **editam o projeto**. Execute apenas as correções desejadas, substituindo os IDs e o texto. Redublar usa o cache do Dub, atualiza o projeto e grava outro MP4 em resultados, preservando o vídeo anterior. Mantenha a entrada e os arquivos intermediários no local original.
+
+~~~powershell
+.\Dublar.ps1 -Projeto $p -Acao Renomear -Personagem CHAR_001 -Valor "Jason" -Offline
+.\Dublar.ps1 -Projeto $p -Acao Atribuir -Fala 7 -Personagem CHAR_001 -Offline
+.\Dublar.ps1 -Projeto $p -Acao Traduzir -Fala 7 -Valor "Calma, eu só tava brincando!" -Offline
+.\Dublar.ps1 -Projeto $p -Acao Redublar -Offline
+~~~
+
+Também há `-Acao Confirmar -Fala 7`, `-Acao Adicionar -Valor "Novo papel"` e `-Acao TrocarVoz -Personagem CHAR_001 -Valor pm_alex`. Se já tiver uma legenda **em inglês** sincronizada, use `-LegendaIngles .\entrada\cena.srt` junto com `-Video` no vídeo inteiro. Aceita SRT ou VTT e substitui a transcrição automática. Sem legenda, o fluxo segue igual.
+
 ## Laboratório experimental com Python
 
 O experimento começa com uma tradução pronta. Compare a voz bruta com a versão encaixada e veja o vídeo sem alterar o projeto Dub. O primeiro teste recomendado usa as três primeiras falas de uma adaptação das legendas do seu vídeo de Borderlands. O roteiro de 19 falas é uma hipótese de direção em PT-BR. Confira o sentido no inglês original antes de publicar. O arquivo de vídeo e as vozes não estão incluídos.

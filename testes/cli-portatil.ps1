@@ -31,6 +31,12 @@ try {
         if ($_.Exception.Message -notlike 'Ferramentas ausentes*') { throw }
     }
     Testar-Ambiente
+    try {
+        & $scriptCli -Projeto $destino -Offline
+        throw 'Aceitou uma pasta sem projeto.'
+    } catch {
+        if ($_.Exception.Message -notlike 'Projeto incompleto*') { throw }
+    }
     & $scriptCli -Diagnostico
     Testar-Ambiente
     & $scriptCli -Diagnostico -Offline
@@ -39,7 +45,7 @@ try {
     $motor = Join-Path $pacote 'dub.exe'
     $ajuda = (& $motor video --help) -join ' '
     if ($LASTEXITCODE -ne 0) { throw 'Falha em dub video --help' }
-    foreach ($opcao in '--work-dir','--quality','--max-speed','--no-online-subs','--tts-impl','--voice') {
+    foreach ($opcao in '--work-dir','--quality','--max-speed','--no-online-subs','--tts-impl','--voice','--subs') {
         if (-not $ajuda.Contains($opcao)) { throw "Opcao ausente: $opcao" }
     }
     $amostra = Join-Path $destino 'cena de teste.mp4'
@@ -92,6 +98,25 @@ try {
         $linhas = Get-Content -Raw -Encoding UTF8 -LiteralPath $json | ConvertFrom-Json
         $traduzidas = @($linhas | Where-Object { $_.target_text -and $_.source_text -ne $_.target_text -and $_.dub_end })
         if (-not $traduzidas.Count) { throw 'Nenhuma fala traduzida e posicionada.' }
+        $projeto = Split-Path $json -Parent
+        & $scriptCli -Projeto $projeto -Offline
+        & $scriptCli -Projeto $projeto -Acao Duvidas -Offline
+        try {
+            & $scriptCli -Projeto $projeto -Acao Traduzir -Fala 1 -Offline
+            throw 'Aceitou traduzir sem texto.'
+        } catch {
+            if ($_.Exception.Message -notlike 'Informe -Valor*') { throw }
+        }
+        $antes = (Get-FileHash -LiteralPath $saidas[0].FullName).Hash
+        & $scriptCli -Projeto $projeto -Acao Traduzir -Fala 1 -Valor 'A porta abriu.' -Offline
+        $editadas = Get-Content -Raw -Encoding UTF8 -LiteralPath $json | ConvertFrom-Json
+        if ($editadas[0].target_text -ne 'A porta abriu.') { throw 'Falha ao editar a fala.' }
+        & $scriptCli -Projeto $projeto -Acao Redublar -Offline
+        $novos = @(Get-ChildItem -LiteralPath (Join-Path $destino 'resultados') -Filter 'redublado.pt-BR.mp4' -Recurse)
+        if ($novos.Count -ne 1 -or (Get-FileHash -LiteralPath $saidas[0].FullName).Hash -ne $antes) {
+            throw 'Esperava nova versao sem alterar o primeiro MP4.'
+        }
+        Testar-Ambiente
         Write-Host "OK: MP4 com duas faixas de audio e $($traduzidas.Count) fala(s) traduzida(s)."
     }
 } finally {
