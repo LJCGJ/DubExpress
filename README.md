@@ -120,6 +120,24 @@ A síntese varia, e uma rodada nova pode sair pior numa fala que estava boa. A t
 
 Antes de montar o roteiro, o programa compara a voz de cada fala com a voz típica de cada personagem (o vetor de locutor do próprio modelo de voz). A fala que soa claramente como outro personagem muda de dono: com pouca diferença se o Dub a marcou como incerta, só com muita se ele a confirmou. O relatório lista cada troca. Só vale com as vozes do vídeo.
 
+### Rodada 28: fidelidade da tradução, emoção e dois modelos de texto
+
+- **Fidelidade, separada do reconhecimento.** O modelo de texto lista o que a fala em inglês diz e
+  o programa confere se cada item está mesmo no texto em português (`adaptar.fidelidade`). Pergunta
+  de verdade que some ("Why? Crazy?" → "Por quê?") é recusada por regra. Versão curta que perde mais
+  do que o texto do roteiro não vira alternativa. Limite conhecido: o Gemma 4B como juiz só pega a
+  perda óbvia; em teste isolado achou 6 de 9, e deixou passar "Sai daqui?" para "Wanna get out of here?".
+- **Referência pela emoção.** Tomada gravada com a voz que a intensidade pede (natural na fala calma,
+  intensa na fala intensa) tem a vez; a outra só entra se nenhuma dessas saiu com boa pronúncia. O
+  relatório traz a seção "Compatibilidade emocional", com a variação de tom da tomada e a do ator.
+- **Dois modelos de texto.** `--modelo-texto pequeno.gguf --modelo-texto-maior grande.gguf`: o maior
+  refaz só as falas em que o pequeno perdeu sentido e as intensas; com `--maior-em todas`, refaz
+  todas. Os dois nunca ficam na memória ao mesmo tempo. No trecho de teste (24 falas, 2 núcleos):
+  equilibrado 32 min com 8 falas no maior, todas no maior 64 min; pico de 6,1 GB.
+- **Diálogo.** O modelo maior recebe as falas anteriores já traduzidas, para repetir o termo do outro.
+- **Windows.** `.github/workflows/windows.yml` instala, dubla um vídeo de teste gerado na hora e
+  monta o MP4 num Windows real, só pelo `Dublar.ps1` (`-ModeloTextoMaior` é o parâmetro novo).
+
 ### Rodada 27: modelo de texto maior, falas curtas e dono da fala
 
 - **Dois modos de tradução.** Com um modelo grande (arquivo GGUF de 4,5 GB ou mais) o pedido é
