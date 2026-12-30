@@ -1,0 +1,96 @@
+name: Fluxo completo no Windows
+# Instala, dubla um vídeo de teste e monta o MP4 num Windows de verdade, só pelo Dublar.ps1.
+# O vídeo de teste é gerado aqui mesmo: um diálogo em inglês com as vozes do próprio Windows.
+on:
+  workflow_dispatch:
+  push:
+    branches: [versao-completa]
+    paths: ['.github/workflows/windows.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  fluxo:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Ferramentas do Dub
+        shell: powershell
+        run: .\Dublar.ps1 -Preparar
+      - name: Vídeo de teste com duas vozes
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $ffmpeg = (Get-ChildItem .dub-portatil -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
+          $falas = @(
+            @('Male',   'Excuse me, miss. Is everything all right here?'),
+            @('Female', 'Yes, officer. We were just arguing about who is going to drive.'),
+            @('Male',   'Really? I need to check the license plate of this car.'),
+            @('Female', 'Go ahead. It is a new car. My brother wanted to drive, but he drives very badly.'),
+            @('Male',   'That is enough. Both of you, stay calm.'),
+            @('Female', 'Fine. I am driving.')
+          )
+          New-Item -ItemType Directory -Force teste | Out-Null
+          $lista = @()
+          for ($i = 0; $i -lt $falas.Count; $i++) {
+            $voz = New-Object System.Speech.Synthesis.SpeechSynthesizer
+            $voz.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]$falas[$i][0])
+            $arquivo = Join-Path $PWD "teste\fala$i.wav"
+            $voz.SetOutputToWaveFile($arquivo)
+            $voz.Speak($falas[$i][1])
+            $voz.Dispose()
+            Write-Host "fala $i com a voz $($falas[$i][0])"
+            $lista += "file 'fala$i.wav'"
+            $lista += "file 'pausa.wav'"
+          }
+          & $ffmpeg -v error -f lavfi -i anullsrc=r=22050:cl=mono -t 0.7 -c:a pcm_s16le teste\pausa.wav
+          [IO.File]::WriteAllLines("$PWD\teste\lista.txt", $lista)
+          & $ffmpeg -v error -f concat -safe 0 -i teste\lista.txt -ar 44100 -ac 2 teste\dialogo.wav
+          & $ffmpeg -v error -f lavfi -i testsrc2=s=640x360:r=24 -i teste\dialogo.wav -shortest -c:v libx264 -pix_fmt yuv420p -c:a aac teste\dialogo.mp4
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Item teste\dialogo.mp4 | Format-List Name, Length
+      - name: Dub e modo completo, sem modelo de texto
+        shell: powershell
+        run: .\Dublar.ps1 -Video teste\dialogo.mp4 -Completo
+      - name: O que saiu
+        if: always()
+        shell: powershell
+        run: |
+          $pasta = Get-ChildItem resultados -Directory | Sort-Object Name | Select-Object -Last 1
+          Get-ChildItem $pasta.FullName -Recurse -File | Where-Object { $_.Extension -in '.mp4','.md','.html','.json','.srt' } | Format-Table Length, FullName -AutoSize
+          $relatorio = Join-Path $pasta.FullName 'completo\relatorio.md'
+          if (-not (Test-Path $relatorio)) { Write-Host 'Sem relatorio.md'; exit 1 }
+          Get-Content $relatorio -Encoding UTF8 | Select-Object -First 60
+      - name: Modelo de texto pequeno (Gemma 3 4B)
+        shell: powershell
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf' -OutFile teste\gemma-4b.gguf
+          Get-Item teste\gemma-4b.gguf | Format-List Name, Length
+      - name: Dub e modo completo, com a tradução revisada
+        shell: powershell
+        run: .\Dublar.ps1 -Video teste\dialogo.mp4 -Completo -ModeloTexto teste\gemma-4b.gguf
+      - name: Relatório da segunda execução
+        if: always()
+        shell: powershell
+        run: |
+          $pasta = Get-ChildItem resultados -Directory | Sort-Object Name | Select-Object -Last 1
+          Get-Content (Join-Path $pasta.FullName 'completo\relatorio.md') -Encoding UTF8 | Select-Object -First 80
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fluxo-windows
+          path: |
+            resultados/**/completo/relatorio.md
+            resultados/**/completo/resumo.json
+            resultados/**/completo/painel.html
+            resultados/**/completo/dublado.pt-BR.mp4
+            resultados/**/completo/dublado.pt-BR.srt
+          retention-days: 14

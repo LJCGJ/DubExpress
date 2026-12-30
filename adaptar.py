@@ -25,7 +25,9 @@ Regras:
 4. Pergunta continua pergunta, grito continua grito. Mantenha reticências e a pontuação da emoção.
 5. Uma frase pode estar partida em duas falas seguidas. Leia as falas vizinhas para entender o sentido e traduza só a fala marcada com >>.
 6. Concorde o gênero com quem fala e com quem ouve.
-7. Palavrão em inglês vira palavrão brasileiro de mesma força.
+7. Palavrão em inglês vira palavrão brasileiro de mesma força. Ameaça continua ameaça.
+8. As falas anteriores já aparecem com a tradução escolhida, depois da seta. Quando a fala repete ou responde a uma palavra que o outro personagem acabou de dizer, use a mesma palavra que está na tradução dele.
+9. Não largue o assunto da fala: o objeto, a pessoa ou a ação de que ela trata tem de continuar na tradução, inclusive na curta.
 Responda só com JSON: {"intencao": "...", "normal": "...", "curta": "..."}
 
 Exemplos:
@@ -42,11 +44,11 @@ Quem fala: Ana (mulher). Fala com: Beto (homem). Rascunho: "Continue. Diga mais 
 {"intencao": "desafiar, ameaçar", "normal": "Vai. Fala mais uma.", "curta": "Fala mais uma."}
 
 Cena:
-   Chefe: Quiet.
-   Ana: But he started it!
+   Chefe: Quiet. → "Quieta."
+   Ana: But he started it! → "Mas foi ele que começou!"
 >> Chefe: I told you to be quiet.
 Quem fala: Chefe (homem). Rascunho: "Eu disse para você ficar quieto."
-{"intencao": "dar uma ordem", "normal": "Eu mandei ficar quieta!", "curta": "Mandei calar!"}"""
+{"intencao": "dar uma ordem", "normal": "Eu mandei ficar quieta!", "curta": "Fica quieta!"}"""
 
 # O modelo pequeno (4B) segue melhor um pedido modesto: corrigir o rascunho. Com o pedido
 # de traduzir pela intenção ele inventa ("mas manja muito mal", "Ele é seu?"); o de 12B
@@ -99,6 +101,65 @@ Inglês: "Yeah, I'm fine. Just tired." Atual: "Tô bem, sim. Só cansado." Máxi
 {"minima": "Tô bem. Cansado."}
 Inglês: "Say that again, man." Atual: "Fala isso de novo, cara." Máximo: 4 sílabas.
 {"minima": "Repete isso."}"""
+
+SISTEMA_FIDELIDADE = """Você confere traduções de diálogos para dublagem em português do Brasil.
+Recebe a fala em inglês e a tradução. A tradução pode ser livre e mais curta; o que não pode é perder informação.
+Liste em "essenciais" as palavras ou expressões do inglês que carregam a informação da fala: objetos, pessoas, ações, insultos, ameaças, negações. Interjeições e muletas ("yeah", "well", "oh", "really?", "okay") e vocativos ("man", "bro", "dude", "miss") não são essenciais.
+Para cada uma, diga em "pt" o trecho da tradução que a representa, ou null se a tradução não diz isso de nenhum jeito.
+Responda só com JSON: {"essenciais": [{"en": "...", "pt": "..." ou null}]}
+
+Exemplos:
+Inglês: "Hey, did you lock the door?" Tradução: "Você trancou?"
+{"essenciais": [{"en": "lock", "pt": "trancou"}, {"en": "the door", "pt": null}]}
+Inglês: "Well, I never liked your brother." Tradução: "Nunca gostei do seu irmão."
+{"essenciais": [{"en": "never liked", "pt": "Nunca gostei"}, {"en": "your brother", "pt": "do seu irmão"}]}
+Inglês: "What? Tired?" Tradução: "O quê?"
+{"essenciais": [{"en": "What?", "pt": "O quê?"}, {"en": "Tired?", "pt": null}]}
+Inglês: "I'm gonna kill you!" Tradução: "Sai daqui!"
+{"essenciais": [{"en": "kill you", "pt": null}]}"""
+
+# Palavras do inglês que a tradução pode largar sem perder informação.
+MULETAS = set("yeah yep yes yup no nope nah oh ah uh um hmm huh well okay ok alright right really so like just "
+              "hey man bro dude miss sir ma'am buddy pal guys though then now too also very pretty "
+              "fucking fuckin' damn bloody actually literally you i it's it a the".split())
+
+
+def _chave(texto):
+    return " ".join(_palavras(texto))
+
+
+def perguntas_que_contam(ingles):
+    """Quantas frases do inglês são pergunta de verdade, e não só "Really?" ou "Oh, yeah?"."""
+    return sum(1 for frase in re.findall(r"[^.!?…]+\?", ingles)
+               if any(w not in MULETAS for w in _palavras(frase)))
+
+
+def fidelidade(ingles, texto, essenciais):
+    """O que o inglês diz e a tradução não. Lista vazia: nada importante se perdeu.
+
+    `essenciais`: a lista que o modelo devolveu, [{"en": ..., "pt": ... ou None}]. O modelo
+    pequeno inventa correspondências, então cada uma é conferida: o trecho em português tem de
+    estar mesmo na tradução, e um mesmo trecho não vale para duas coisas do inglês
+    ("mean" e "crazy" não cabem os dois em "louca").
+    """
+    faltas, usados, alvo = [], set(), _chave(texto)
+    if perguntas_que_contam(ingles) > texto.count("?"):
+        faltas.append("uma pergunta")
+    for item in essenciais if isinstance(essenciais, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("en"), str):
+            continue
+        en = item["en"].strip()
+        if not en or all(w in MULETAS for w in _palavras(en)) or _chave(en) not in _chave(ingles):
+            continue
+        pt = item.get("pt")
+        trecho = _chave(pt) if isinstance(pt, str) else ""
+        if not trecho or trecho not in alvo or trecho in usados:
+            if not (en.endswith("?") and "uma pergunta" in faltas):
+                faltas.append(en.strip(" ?!.,"))
+        else:
+            usados.add(trecho)
+    return faltas
+
 
 GENERO = {"female": "mulher", "male": "homem"}
 # Iguais ou quase nas duas línguas: não contam como inglês que sobrou.
@@ -220,10 +281,15 @@ def _ouvinte(falas, primeiro, ultimo=None):
                  if 0 <= j < len(falas) and falas[j]["nome"] != falas[primeiro]["nome"]), None)
 
 
-def pedido(falas, k, contexto=3):
-    """`falas`: em ordem, com nome, genero, source_text, target_text, start, end."""
+def pedido(falas, k, contexto=3, com_traducao=False):
+    """`falas`: em ordem, com nome, genero, source_text, target_text, start, end.
+
+    Com `com_traducao`, as falas anteriores levam a tradução já escolhida: é o que deixa
+    o modelo responder "maluca" a quem acabou de ouvir "maluca".
+    """
     f = falas[k]
-    cena = [f"{'>>' if j == k else '  '} {falas[j]['nome']}: {falas[j]['source_text'].strip()}"
+    cena = [f"{'>>' if j == k else '  '} {falas[j]['nome']}: {falas[j]['source_text'].strip()}" +
+            (f" → \"{falas[j]['target_text'].strip()}\"" if com_traducao and j < k and falas[j].get("target_text") else "")
             for j in range(max(0, k - contexto), min(len(falas), k + contexto + 1))]
     quem = f["nome"] + (f" ({GENERO[f['genero']]})" if f.get("genero") in GENERO else "")
     outro = _ouvinte(falas, k)
@@ -278,26 +344,40 @@ def aceitavel(proposta, ingles, vizinhas=(), completa=False):
 
 class Adaptador:
     def __init__(self, modelo, guardar=None, threads=None, modo=None):
-        from llama_cpp import Llama
-        import os
         self.arquivo = Path(modelo)
         if not self.arquivo.is_file():
             raise ValueError(f"Modelo de texto ausente: {modelo}")
-        self.llm = Llama(str(self.arquivo), n_ctx=4096, n_threads=threads or max(1, (os.cpu_count() or 2)),
-                         verbose=False, seed=7)
+        # O modelo só entra na memória na primeira pergunta que não está no cache.
+        self._llm, self.threads, self.perguntas, self.segundos = None, threads, 0, 0.
         # "intencao" ou "revisao"; sem escolha, decide o tamanho do modelo.
         self.modo = modo or ("intencao" if self.arquivo.stat().st_size >= GRANDE else "revisao")
         self.sistema = SISTEMA if self.modo == "intencao" else SISTEMA_REVISAO
         self.guardar = Path(guardar) if guardar else None
         self.memoria = json.loads(self.guardar.read_text(encoding="utf-8")) if self.guardar and self.guardar.is_file() else {}
 
-    def _perguntar(self, texto, temperatura, sistema=None):
+    @property
+    def llm(self):
+        if self._llm is None:
+            from llama_cpp import Llama
+            import os
+            self._llm = Llama(str(self.arquivo), n_ctx=4096, n_threads=self.threads or max(1, (os.cpu_count() or 2)),
+                              verbose=False, seed=7)
+        return self._llm
+
+    def fechar(self):
+        """Tira o modelo da memória. Volta sozinho se for preciso."""
+        import gc
+        self._llm = None
+        gc.collect()
+
+    def _perguntar(self, texto, temperatura, sistema=None, tokens=160):
+        import time
         sistema = sistema or self.sistema
         chave = hashlib.sha256(f"{self.arquivo.name}\x1f{temperatura}\x1f{sistema}\x1f{texto}".encode()).hexdigest()
         if chave not in self.memoria:
-            r = self.llm.create_chat_completion(
-                messages=[{"role": "system", "content": sistema}, {"role": "user", "content": texto}],
-                temperature=temperatura, max_tokens=160, response_format={"type": "json_object"})
+            agora = time.time()
+            r = self._responder(sistema, texto, temperatura, tokens)
+            self.perguntas, self.segundos = self.perguntas + 1, self.segundos + time.time() - agora
             self.memoria[chave] = r["choices"][0]["message"]["content"]
             if self.guardar:
                 self.guardar.write_text(json.dumps(self.memoria, ensure_ascii=False), encoding="utf-8")
@@ -307,14 +387,28 @@ class Adaptador:
             return {}
         return dados if isinstance(dados, dict) else {}
 
-    def adaptar(self, falas, k):
-        """Devolve (normal, curta, recusas). `normal` é None quando vale o rascunho."""
-        def perguntar(temperatura, recusada=None):
-            texto = pedido(falas, k)
-            if recusada:
-                texto += f"\nProposta recusada: {recusada}. Corrija só isso."
+    def _responder(self, sistema, texto, temperatura, tokens):
+        return self.llm.create_chat_completion(
+                messages=[{"role": "system", "content": sistema}, {"role": "user", "content": texto}],
+                temperature=temperatura, max_tokens=tokens, response_format={"type": "json_object"})
+
+    def adaptar(self, falas, k, recusada=None):
+        """Devolve (normal, curta, recusas). `normal` é None quando vale o rascunho.
+
+        `recusada`: uma proposta anterior e o que ela perdeu; o pedido já sai com esse aviso.
+        """
+        def perguntar(temperatura, motivo=None):
+            texto = pedido(falas, k, com_traducao=self.modo == "intencao")
+            for aviso in (recusada, motivo):
+                if aviso:
+                    texto += f"\nProposta recusada: {aviso}. Corrija só isso."
             return self._perguntar(texto, temperatura)
-        return escolher(falas, k, perguntar)
+        return escolher(falas, k, perguntar, julgada=True)
+
+    def fidelidade(self, ingles, texto):
+        """O que a tradução perdeu do inglês (lista vazia: nada)."""
+        dados = self._perguntar(f'Inglês: "{ingles.strip()}" Tradução: "{texto.strip()}"', 0., SISTEMA_FIDELIDADE, 220)
+        return fidelidade(ingles, texto, dados.get("essenciais"))
 
     def minima(self, ingles, atual, maximo):
         """Devolve (texto ou None, recusas)."""
@@ -322,8 +416,12 @@ class Adaptador:
                                lambda t: self._perguntar(pedido_minimo(ingles, atual, maximo), t, SISTEMA_MINIMA))
 
 
-def escolher(falas, k, perguntar):
+def escolher(falas, k, perguntar, julgada=False):
     """Devolve (normal, curta, recusas).
+
+    `julgada`: quem chama confere a fidelidade das propostas. Em fala de uma ou duas
+    palavras a proposta do modelo vem então inteira no lugar da curta, mesmo que seja
+    mais longa que o rascunho ("Por quê?" → "Por quê? Maluca?").
 
     `perguntar(temperatura)` devolve a resposta do modelo; `perguntar(temperatura, recusa)`
     repete o pedido dizendo o que foi recusado e por quê.
@@ -360,7 +458,8 @@ def escolher(falas, k, perguntar):
     # se for mais curta: é tentada quando o rascunho não cabe ("Eu tô dirigindo." → "Eu dirijo.").
     # A "curta" dele, nessas falas, corta sentido ("Eu vou.") e não é usada.
     if len(ingles.split()) < 3:
-        return None, (normal if normal and len(normal) < len(rascunho) - 1 else None), recusas
+        serve = normal and normal != rascunho and (julgada or len(normal) < len(rascunho) - 1)
+        return None, (normal if serve else None), recusas
     if normal == rascunho:
         normal = None
     base = normal or rascunho

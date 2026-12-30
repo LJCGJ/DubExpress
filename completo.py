@@ -187,8 +187,9 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
             f.setdefault("texto_do_dub", linha["target_text"])
             f["revisao"] = (f.get("revisao") + " + " if f.get("revisao") else "") + "português"
             linha["target_text"] = certo
-        for chave in ("alternativas", "texto_do_dub", "personagem_anterior", "revisao", "segmentos_origem"):
-            if f.get(chave):
+        for chave in ("alternativas", "texto_do_dub", "personagem_anterior", "revisao", "segmentos_origem",
+                      "alternativas_conferidas", "perdas_de_sentido", "modelo_do_texto"):
+            if f.get(chave) or (chave in ("alternativas_conferidas", "perdas_de_sentido") and chave in f):
                 linha[chave] = f[chave]
         if f.get("overlapped"):
             linha["overlapped"] = True
@@ -547,20 +548,45 @@ def eco_de_ordem(falas, nomes):
     return trocas
 
 
-def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None, ritmo_da_voz=None):
-    """Passa as falas do trecho pelo modelo de texto. Devolve o que mudou e o que foi recusado."""
+def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None, ritmo_da_voz=None,
+                     maior=None, maior_em="problematicas", regras=True):
+    """Passa as falas do trecho pelo modelo de texto. Devolve o que mudou e o que foi recusado.
+
+    `adaptador` revisa todas as falas e, se souber (`fidelidade`), confere o que cada texto
+    perdeu do inglês: o do roteiro e cada versão mais curta. Versão que perde mais do que o
+    texto do roteiro não vira alternativa.
+
+    `maior`: um segundo modelo, melhor e mais lento. Com `maior_em="problematicas"` ele só
+    refaz as falas em que o primeiro perdeu sentido e as falas intensas (provocação, ameaça,
+    ordem); com `"todas"`, refaz todas. Os dois não ficam na memória ao mesmo tempo.
+    """
     cena = [dict(nome=nomes.get(f.get("character_id"), "Alguém"), genero=generos.get(f.get("character_id")),
                  source_text=f.get("source_text") or "", target_text=(f.get("target_text") or "").strip(),
                  start=f["start"], end=f["end"], expressao=medida.get(f["segment_id"], 0)) for f in falas]
     mudancas, recusas = {}, {}
     import adaptar
+    from encurtar import versoes
     # Quantas sílabas por segundo a voz sintetizada de cada personagem fala de verdade, medido
     # nas tomadas de rodadas anteriores. Sem medida, um valor cauteloso: prometer menos
     # sílabas do que cabem custa pouco; prometer mais faz a fala não caber.
     ritmo = {c: (ritmo_da_voz or {}).get(nomes.get(c, c), RITMO) for c in {f.get("character_id") for f in falas}}
+    juiz = adaptador if hasattr(adaptador, "fidelidade") else None
+    perdas = {}
+
+    def perdeu(k, texto):
+        """O que `texto` deixa de dizer do inglês da fala k. Sem juiz, nada se sabe: lista vazia."""
+        if juiz is None or not texto:
+            return []
+        chave = (k, texto)
+        if chave not in perdas:
+            perdas[chave] = juiz.fidelidade(cena[k]["source_text"], texto)
+        return perdas[chave]
 
     def fora(f):
         return (de is not None and f["end"] <= de) or (ate is not None and f["start"] >= ate)
+
+    def recusar(k, texto):
+        recusas.setdefault(falas[k]["segment_id"], []).append(texto)
 
     def aplicar(k, novo, origem):
         f = falas[k]
@@ -570,25 +596,46 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
             mudancas[f["segment_id"]] = (f["texto_do_dub"], novo)
             f["revisao"] = origem
 
-    for k, f in enumerate(falas):
-        if fora(f) or not cena[k]["source_text"].strip() or not cena[k]["target_text"] or f.get("kind") == "singing":
-            continue
-        normal, curta, recusadas = adaptador.adaptar(cena, k)
-        if recusadas:
-            recusas.setdefault(f["segment_id"], []).extend(recusadas)
-        aplicar(k, normal, "contexto")
+    def generos_de(k):
+        return (adaptar._ouvinte(cena, k) or {}).get("genero"), cena[k].get("genero")
+
+    def proposta(k, modelo, origem, recusada=None):
+        """Pede a fala ao modelo e fica com o que não perde mais do que o texto atual."""
+        f = falas[k]
+        normal, curta, recusadas = modelo.adaptar(cena, k, recusada) if recusada else modelo.adaptar(cena, k)
+        for r_ in recusadas:
+            recusar(k, r_)
+        normal, curta = (adaptar.corrigir_genero(t, *generos_de(k))[0] if t else t for t in (normal, curta))
+        if len(cena[k]["source_text"].split()) < 3 and normal is None and curta:
+            # Fala de uma ou duas palavras: o rascunho fica, salvo se ele perde sentido e a proposta não.
+            if juiz is None and hasattr(modelo, "fidelidade"):
+                normal, curta = curta, None  # entra provisória; o juiz decide depois
+            elif len(perdeu(k, curta)) < len(perdeu(k, cena[k]["target_text"])):
+                normal, curta = curta, None
+            elif len(curta) >= len(cena[k]["target_text"]) - 1:
+                curta = None
+        if normal:
+            falta_nova, falta_atual = perdeu(k, normal), perdeu(k, cena[k]["target_text"])
+            if len(falta_nova) > len(falta_atual):
+                recusar(k, f"normal: «{normal}» (perdeu: {', '.join(falta_nova)})")
+                f["proposta_recusada"] = f"«{normal}»: perdeu {', '.join(falta_nova)}"
+                normal = None
+            else:
+                f.pop("proposta_recusada", None)
+                aplicar(k, normal, origem)
         if curta:
-            f["alternativas"] = [curta]
-        # Por último, a concordância de gênero, que o modelo pequeno erra: com quem
-        # ouve, no adjetivo dirigido a ele; com quem fala, na frase sobre si.
-        generos = ((adaptar._ouvinte(cena, k) or {}).get("genero"), cena[k].get("genero"))
-        certo, trocas = adaptar.corrigir_genero(cena[k]["target_text"], *generos)
+            f["alternativas"] = [curta] + [v for v in f.get("alternativas", []) if len(v) < len(curta) - 1]
+
+    def fechar_fala(k):
+        """Gênero, versão mínima, versões por regra; e o corte das que perdem sentido."""
+        f = falas[k]
+        certo, trocas = adaptar.corrigir_genero(cena[k]["target_text"], *generos_de(k))
         if trocas:
             aplicar(k, certo, (f.get("revisao") + " + " if f.get("revisao") else "") + "gênero: " + ", ".join(trocas))
         if f.get("alternativas"):
-            f["alternativas"] = [adaptar.corrigir_genero(v, *generos)[0] for v in f["alternativas"]]
-        # Terceira alternativa, só para quem precisa: o texto mais curto até aqui ainda
-        # tem mais sílabas do que cabem na janela, na velocidade natural do personagem.
+            f["alternativas"] = [adaptar.corrigir_genero(v, *generos_de(k))[0] for v in f["alternativas"]]
+        # Versão mínima, só para quem precisa: o texto mais curto até aqui ainda tem mais
+        # sílabas do que cabem na janela, na velocidade natural do personagem.
         if hasattr(adaptador, "minima"):
             proxima = falas[k + 1]["start"] if k + 1 < len(falas) else f["end"] + FOLGA
             janela = max(.3, min(proxima - RESPIRO, f["end"] + FOLGA) - f["start"])
@@ -598,14 +645,90 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
             cabem = max(2, round(max(.3, janela - PAUSA * pausas) * ritmo.get(f.get("character_id"), RITMO)))
             if adaptar.silabas(menor) > cabem:
                 minima, recusadas = adaptador.minima(cena[k]["source_text"], menor, cabem)
-                if recusadas:
-                    recusas.setdefault(f["segment_id"], []).extend(recusadas)
+                for r_ in recusadas:
+                    recusar(k, r_)
                 if minima:
-                    minima = adaptar.corrigir_genero(minima, *generos)[0]
+                    minima = adaptar.corrigir_genero(minima, *generos_de(k))[0]
                     f["alternativas"] = [*f.get("alternativas", []), minima]
                     f["silabas_que_cabem"] = cabem
-        print(f"  texto {k+1}/{len(falas)}", end="\r", flush=True)
-    return mudancas, recusas
+        if juiz is None:
+            return
+        # Com juiz, as versões por regra entram aqui, para serem conferidas como as outras.
+        candidatas = list(f.get("alternativas", []))
+        if regras:
+            for v in versoes((candidatas or [cena[k]["target_text"]])[-1])[-2:]:
+                if v not in candidatas and v != cena[k]["target_text"]:
+                    candidatas.append(v)
+        aceitas, base = [], set(perdeu(k, cena[k]["target_text"]))
+        for v in candidatas:
+            a_mais = [p for p in perdeu(k, v) if p not in base]
+            if a_mais:
+                recusar(k, f"curta: «{v}» (perdeu: {', '.join(a_mais)})")
+            else:
+                aceitas.append(v)
+        f["alternativas"] = aceitas
+        f["alternativas_conferidas"] = True
+        f["perdas_de_sentido"] = sorted(base)
+
+    dentro = [k for k, f in enumerate(falas) if not fora(f) and cena[k]["source_text"].strip()
+              and cena[k]["target_text"] and f.get("kind") != "singing"]
+    for n, k in enumerate(dentro):
+        proposta(k, adaptador, "contexto")
+        fechar_fala(k)
+        print(f"  texto {n+1}/{len(dentro)}", end="\r", flush=True)
+    refeitas = []
+    if maior is not None:
+        refeitas = [k for k in dentro if maior_em == "todas" or falas[k].get("perdas_de_sentido")
+                    or cena[k]["expressao"] >= INTENSA]
+        pendentes = list(refeitas)
+        for volta in range(2):
+            if not pendentes:
+                break
+            if hasattr(adaptador, "fechar"):
+                adaptador.fechar()
+            # O modelo maior só propõe. Quem confere é o juiz, depois, com ele fora da memória.
+            guardado, juiz = juiz, None
+            for n, k in enumerate(pendentes):
+                f = falas[k]
+                f["alternativas_antes"] = f.pop("alternativas", [])
+                f.setdefault("texto_do_pequeno", cena[k]["target_text"])
+                f.setdefault("revisao_do_pequeno", f.get("revisao"))
+                proposta(k, maior, "modelo maior", f.get("proposta_recusada") if volta else None)
+                print(f"  modelo maior {n+1}/{len(pendentes)}", end="\r", flush=True)
+            juiz = guardado
+            if hasattr(maior, "fechar"):
+                maior.fechar()
+            de_novo = []
+            for k in pendentes:
+                f = falas[k]
+                # A proposta entrou sem conferência; se perde mais do que o texto anterior, volta atrás.
+                antes = f["texto_do_pequeno"]
+                if cena[k]["target_text"] != antes:
+                    curta_ = len(cena[k]["source_text"].split()) < 3
+                    nova, velha = len(perdeu(k, cena[k]["target_text"])), len(perdeu(k, antes))
+                    if nova > velha or (curta_ and nova >= velha):
+                        falta = perdeu(k, cena[k]["target_text"])
+                        recusar(k, f"normal: «{cena[k]['target_text']}» (perdeu: {', '.join(falta)})")
+                        f["proposta_recusada"] = f"«{cena[k]['target_text']}»: perdeu {', '.join(falta)}"
+                        f["target_text"] = cena[k]["target_text"] = antes
+                        f["revisao"] = f.get("revisao_do_pequeno")
+                        if antes == f.get("texto_do_dub", antes):
+                            mudancas.pop(f["segment_id"], None)
+                            f.pop("texto_do_dub", None)
+                        else:
+                            mudancas[f["segment_id"]] = (f["texto_do_dub"], antes)
+                        if not curta_:
+                            de_novo.append(k)
+                    else:
+                        f["modelo_do_texto"] = "maior"
+                f["alternativas"] = f.get("alternativas", []) + [
+                    v for v in f.pop("alternativas_antes", []) if v not in f.get("alternativas", [])]
+                fechar_fala(k)
+            pendentes = de_novo
+    for k in dentro:
+        for chave in ("proposta_recusada", "texto_do_pequeno", "revisao_do_pequeno", "alternativas_antes"):
+            falas[k].pop(chave, None)
+    return mudancas, recusas, [falas[k]["segment_id"] for k in refeitas]
 
 
 def referencias_originais(falas, nomes, original, pasta, reserva, identidade=None, medida=None):
@@ -843,6 +966,42 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
                           r.get("ouvido", ""), r.get("configuracoes_tentadas", 1), len(r.get("tomadas", {})))
                          for r in conferidas if r["faixa"] != "aprovada" or r.get("configuracoes_tentadas", 1) > 1],
                         "Todas aprovadas na primeira configuração.")
+    conferidas_ = [r for r in relatorio if "perdas_de_sentido" in por_id.get(r["id"], {})]
+    if conferidas_:
+        com_perda = [r for r in conferidas_ if por_id[r["id"]]["perdas_de_sentido"]]
+        # O texto dublado pode ser uma alternativa mais curta: ela só entrou se não perdia mais que o roteiro.
+        texto += ["## Fidelidade da tradução", "",
+                  "Medida separada do reconhecimento de palavras: o modelo de texto lista o que a fala em inglês diz "
+                  "(objetos, ações, insultos, ameaças, negações, perguntas) e o programa confere se cada item está no texto em português. "
+                  "Versão curta que perde mais do que o texto do roteiro não é usada.", "",
+                  f"{len(conferidas_) - len(com_perda)} de {len(conferidas_)} falas sem perda de sentido encontrada.", ""]
+        texto += tabela("Falas com perda de sentido", ["Tempo", "Fala", "Inglês", "Texto dublado", "Faltou"],
+                        [(hora(r["inicio"]), r["id"], por_id[r["id"]].get("source_text", ""), r["texto"],
+                          ", ".join(por_id[r["id"]]["perdas_de_sentido"])) for r in com_perda], "Nenhuma.")
+    if dados.get("texto"):
+        t = dados["texto"]
+        texto += ["## Desempenho da etapa de texto", "",
+                  f"Modo {t['modo']}: {t['modelo']}" + (f" + {t['modelo_maior']} em {t['falas_no_maior']} fala(s)" if t.get("modelo_maior") else "") + ". "
+                  f"{t['segundos']} s no total; {t['perguntas']} pergunta(s) novas ao modelo ({t['segundos_do_modelo']} s)"
+                  + (f", {t['perguntas_ao_maior']} ao maior ({t['segundos_do_maior']} s)" if t.get("modelo_maior") else "")
+                  + ". O que já estava no cache não conta."
+                  + (f" Pico de memória do processo: {t['pico_de_memoria_mb']} MB." if "pico_de_memoria_mb" in t else ""), ""]
+    medidas = [r for r in falas if "referencia_compativel" in r]
+    if medidas:
+        fora = [r for r in medidas if not r["referencia_compativel"]]
+        intensas = [r for r in medidas if r.get("expressao_solicitada", 0) >= INTENSA]
+        texto += ["## Compatibilidade emocional", "",
+                  "Fala calma deve sair com a voz natural do personagem; fala intensa, com a voz intensa. "
+                  "A variação de tom (em semitons) mostra o quanto a fala sobe e desce: perto de 1 é fala lida, acima de 3 é discussão.", "",
+                  f"{len(medidas) - len(fora)} de {len(medidas)} falas com a referência que a emoção pede. "
+                  f"{len(intensas)} falas intensas.", ""]
+        texto += tabela("Falas intensas, e falas com a referência trocada",
+                        ["Tempo", "Fala", "Texto", "Intensidade", "Referência", "Combina", "Variação de tom", "Do ator"],
+                        [(hora(r["inicio"]), r["id"], r["texto"], f"{r.get('expressao_solicitada', 0):.2f}".replace(".", ","),
+                          r.get("referencia_da_tomada") or "", "sim" if r["referencia_compativel"] else "não",
+                          f"{r.get('entonacao_st', 0):.1f}".replace(".", ","),
+                          f"{r['entonacao_do_ator_st']:.1f}".replace(".", ",") if "entonacao_do_ator_st" in r else "")
+                         for r in medidas if r in intensas or r in fora], "Nenhuma fala intensa no trecho.")
     janelas = dados.get("janelas_refeitas") or {}
     if janelas:
         ms = lambda v: f"{round(1000 * v)} ms" if v else "—"  # noqa: E731
@@ -929,7 +1088,7 @@ def rodar(a):
     if not (meta.get("separated") and fundo.is_file() and guia.is_file()):
         raise ValueError("O projeto não tem a voz separada do fundo. Rode o Dub no nível médio ou alto.")
 
-    trocas, mudancas, recusas_de_texto = {}, {}, {}
+    trocas, mudancas, recusas_de_texto, desempenho = {}, {}, {}, {}
     if a.roteiro:
         # Roteiro já revisado. As vozes ficam ao lado dele, de uma execução anterior.
         linhas = json_ler(a.roteiro.resolve())
@@ -987,8 +1146,30 @@ def rodar(a):
                 if ritmo_da_voz:
                     print("Ritmo medido da voz (sílabas/s): " +
                           ", ".join(f"{p} {v:.1f}" for p, v in sorted(ritmo_da_voz.items())))
-            mudancas, recusas_de_texto = revisar_traducao(falas, nomes, generos, medida, adaptador, a.de, a.ate, ritmo_da_voz)
-            del adaptador  # libera a memória antes de carregar o modelo de voz
+            maior = None
+            if a.modelo_texto_maior:
+                maior = adaptar.Adaptador(a.modelo_texto_maior, adaptador.guardar, modo="intencao")
+                print(f"Modelo maior: {a.modelo_texto_maior.name}, " +
+                      ("em todas as falas." if a.maior_em == "todas" else "só nas falas problemáticas e nas intensas."))
+            import time
+            inicio_do_texto = time.time()
+            mudancas, recusas_de_texto, refeitas = revisar_traducao(
+                falas, nomes, generos, medida, adaptador, a.de, a.ate, ritmo_da_voz,
+                maior=maior, maior_em=a.maior_em, regras=not a.sem_encurtar)
+            desempenho = dict(
+                modo="máxima" if maior and a.maior_em == "todas" else "equilibrado" if maior else
+                     ("máxima" if adaptador.modo == "intencao" else "econômico"),
+                modelo=a.modelo_texto.name, modelo_maior=a.modelo_texto_maior.name if maior else None,
+                segundos=round(time.time() - inicio_do_texto), falas_no_maior=len(refeitas),
+                perguntas=adaptador.perguntas, segundos_do_modelo=round(adaptador.segundos),
+                perguntas_ao_maior=maior.perguntas if maior else 0, segundos_do_maior=round(maior.segundos) if maior else 0)
+            try:
+                import resource
+                desempenho["pico_de_memoria_mb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+            except ImportError:  # Windows
+                pass
+            adaptador.fechar()
+            del adaptador, maior  # libera a memória antes de carregar o modelo de voz
             gc.collect()
             if not a.vozes_do_dub:
                 identidade = neural_onnx.NeuralOnnx(a.modelo_onnx).identidade
@@ -1090,6 +1271,8 @@ def rodar(a):
                  conflitos_de_voz=por_cima, janelas_refeitas=janelas,
                  atraso_acumulado_ms=round(1000 * max(0., linhas[-1]["start"] - linhas[-1].get("inicio_do_ator", linhas[-1]["start"]))))
     json_gravar(pasta / "resumo.json", dados)
+    if desempenho:
+        dados["texto"] = desempenho
     relatorio_da_rodada(relatorio, dados, json_ler(vozes), pasta / "relatorio.md", linhas, recusas_de_texto)
     print(f"{dados['dubladas']}/{dados['falas']} falas dubladas, {dados['interpretadas']} interpretadas "
           f"({dados['entonacao_guiada']} seguindo a fala original), {dados['voz_de_reserva']} com a voz de reserva.")
@@ -1112,6 +1295,11 @@ def parser():
                    help="Experimental: até quanto acelerar a fala (padrão 1.08, máximo 1.3)")
     p.add_argument("--modelo-texto", type=Path, metavar="GGUF",
                    help="Opcional: modelo de linguagem local que revisa a tradução com o contexto da cena")
+    p.add_argument("--modelo-texto-maior", type=Path, metavar="GGUF",
+                   help="Opcional: segundo modelo, melhor e mais lento, para refazer as falas em que o "
+                        "primeiro perdeu sentido e as falas intensas (modo equilibrado)")
+    p.add_argument("--maior-em", choices=["problematicas", "todas"], default="problematicas",
+                   help="Em quais falas o modelo maior trabalha (padrão: só nas problemáticas e nas intensas)")
     p.add_argument("--traducao", choices=["intencao", "revisao"],
                    help="Como o modelo de texto trabalha: traduz pela intenção da fala ou só corrige o rascunho. "
                         "Sem escolha: intenção em modelo grande (arquivo de 4,5 GB ou mais), revisão em modelo pequeno")

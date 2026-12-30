@@ -436,6 +436,60 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual(r["personagem"], "Seu_Z")
         self.assertIn("| SEG_0003 | Lucia | Seu_Z |", (saida / "relatorio.md").read_text(encoding="utf-8"))
 
+    def cena_de_tres(self, perdas, grande):
+        """Modelo pequeno que não muda nada e confere pelas `perdas`; modelo maior com as respostas de `grande`."""
+        class Pequeno:
+            perguntas = segundos = 0
+
+            def adaptar(self, cena, k, recusada=None):
+                return None, None, []
+
+            def fidelidade(self, ingles, texto):
+                return perdas.get(texto, [])
+
+        class Maior:
+            pedidos = []
+
+            def adaptar(self, cena, k, recusada=None):
+                Maior.pedidos.append((cena[k]["source_text"], recusada))
+                return next(grande[cena[k]["source_text"]]), None, []
+        _, _, falas, nomes = completo.ler_projeto(self.projeto)
+        for f, ingles in zip(falas, ("one here", "two right here", "three of them here")):
+            f["source_text"] = ingles
+        return falas, nomes, Pequeno(), Maior
+
+    def test_modelo_maior_so_refaz_a_fala_que_perdeu_sentido(self):
+        falas, nomes, pequeno, Maior = self.cena_de_tres(
+            {"Tudo certo.": ["two"]}, {"two right here": iter(["Dois, bem aqui."])})
+        mudancas, _, refeitas = completo.revisar_traducao(falas, nomes, {}, {}, pequeno, maior=Maior(), regras=False)
+        self.assertEqual(refeitas, ["SEG_0002"])
+        self.assertEqual(mudancas, {"SEG_0002": ("Tudo certo.", "Dois, bem aqui.")})
+        self.assertEqual((falas[1]["perdas_de_sentido"], falas[1]["modelo_do_texto"]), ([], "maior"))
+        self.assertEqual(falas[0]["perdas_de_sentido"], [])
+
+    def test_proposta_do_maior_que_perde_mais_volta_com_o_motivo(self):
+        falas, nomes, pequeno, Maior = self.cena_de_tres(
+            {"Tudo certo.": ["two"], "Certo.": ["two", "here"]},
+            {"two right here": iter(["Certo.", "Dois, bem aqui."])})
+        mudancas, recusas, _ = completo.revisar_traducao(falas, nomes, {}, {}, pequeno, maior=Maior(), regras=False)
+        self.assertEqual(Maior.pedidos, [("two right here", None), ("two right here", "«Certo.»: perdeu two, here")])
+        self.assertEqual(falas[1]["target_text"], "Dois, bem aqui.")
+        self.assertIn("normal: «Certo.» (perdeu: two, here)", recusas["SEG_0002"])
+
+    def test_versao_curta_que_perde_sentido_nao_vira_alternativa(self):
+        class Modelo:
+            def adaptar(self, cena, k, recusada=None):
+                return (None, "Vamos.", []) if k == 2 else (None, None, [])
+
+            def fidelidade(self, ingles, texto):
+                return ["daqui"] if texto == "Vamos." else []
+        _, _, falas, nomes = completo.ler_projeto(self.projeto)
+        for f in falas:
+            f["source_text"] = "three words here"
+        _, recusas, _ = completo.revisar_traducao(falas, nomes, {}, {}, Modelo(), regras=False)
+        self.assertEqual(falas[2]["alternativas"], [])
+        self.assertEqual(recusas["SEG_0003"], ["curta: «Vamos.» (perdeu: daqui)"])
+
     def test_traducao_revisada_entra_no_roteiro_com_a_alternativa_curta(self):
         class Falso:
             def adaptar(self, cena, k):
@@ -445,7 +499,7 @@ class ProjetoFalso(unittest.TestCase):
         _, _, falas, nomes = completo.ler_projeto(self.projeto)
         for f, ingles in zip(falas, ("um", "dois", "três")):
             f["source_text"] = ingles
-        mudancas, recusas = completo.revisar_traducao(falas, nomes, {}, {}, Falso(), de=5)
+        mudancas, recusas, _ = completo.revisar_traducao(falas, nomes, {}, {}, Falso(), de=5)
         self.assertEqual(mudancas, {"SEG_0003": ("Então vamos embora daqui agora.", "Então vamos sair daqui.")})
         self.assertEqual(list(recusas), ["SEG_0003"])
         linha = completo.montar_roteiro(self.projeto, falas, nomes, de=5)[0]

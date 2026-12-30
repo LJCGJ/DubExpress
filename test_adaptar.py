@@ -34,6 +34,21 @@ class Checagens(unittest.TestCase):
         self.assertIn("hesitação", aceitavel("É, é meu namorado.", "Yeah, he's... my boyfriend.", completa=True))
         self.assertIsNone(aceitavel("É, ele é... meu namorado.", "Yeah, he's... my boyfriend.", completa=True))
 
+    def test_fidelidade_confere_o_que_o_modelo_diz_que_esta_la(self):
+        from adaptar import fidelidade
+        placa = "Really? We gotta run these plates."
+        # O modelo inventou "elas": não está na tradução.
+        self.assertEqual(fidelidade(placa, "Sério? Checar!", [{"en": "run", "pt": "checar"}, {"en": "plates", "pt": "elas"}]), ["plates"])
+        self.assertEqual(fidelidade(placa, "Sério? Vou checar a placa.", [{"en": "run", "pt": "checar"}, {"en": "plates", "pt": "a placa"}]), [])
+        # "Really?" é muleta e pode sumir; "Crazy?" é pergunta de verdade.
+        self.assertEqual(fidelidade(placa, "Vou checar a placa.", [{"en": "plates", "pt": "placa"}]), [])
+        self.assertEqual(fidelidade("Why? Crazy?", "Por quê?", [{"en": "Crazy?", "pt": "Por quê?"}]), ["uma pergunta"])
+        # Um trecho não vale para duas coisas.
+        self.assertEqual(fidelidade("You're mean! And also crazy.", "Você é louca!",
+                                    [{"en": "mean", "pt": "louca"}, {"en": "crazy", "pt": "louca"}]), ["crazy"])
+        self.assertEqual(fidelidade("Don't call me crazy, bro.", "Não me chama de louca!",
+                                    [{"en": "crazy", "pt": "louca"}, {"en": "bro", "pt": None}]), [])
+
     def test_em_fala_de_duas_palavras_a_proposta_so_entra_como_alternativa(self):
         from adaptar import escolher
         falas = [dict(nome="Ana", source_text="I'm driving.", target_text="Eu tô dirigindo.", start=0, end=1)]

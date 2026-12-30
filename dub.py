@@ -229,6 +229,9 @@ def para_a_voz(texto):
     return texto
 
 
+# A partir desta intensidade medida a fala é tratada como intensa (o mesmo corte do roteiro).
+FALA_INTENSA = .68
+
 # Limites experimentais da conferência de palavras, de 0 a 1.
 APROVA, COMPARA, REFAZ = .9, .75, .5
 
@@ -262,12 +265,16 @@ def faixa(nota, palavras=JULGAVEL):
     return "rejeitada"
 
 
-def selecionar(opcoes, notas, minimo, palavras, n, guia, teto, preferidas=(), fracas=()):
+def selecionar(opcoes, notas, minimo, palavras, n, guia, teto, preferidas=(), fracas=(), casadas=None, vivas=None):
     """Entre as tomadas com a pronúncia pedida, a que melhor encaixa.
 
     A vez é, nesta ordem, das que seguem a fala do ator, das de tom firme e das
     demais; e primeiro terminando junto com a boca, depois usando o silêncio.
     Sem notas (sem conferência), todas concorrem.
+
+    `casadas`: tomadas gravadas com a referência que a emoção da fala pede (calma com a
+    voz natural, intensa com a voz intensa). Enquanto alguma delas servir, as outras não
+    entram. `vivas`: entre as casadas de uma fala intensa, as de entonação mais variada.
     """
     corte = limiar(minimo, palavras)
     candidatas = [o for o in opcoes if notas.get(o[0], 1.) >= corte] if notas else list(opcoes)
@@ -277,14 +284,21 @@ def selecionar(opcoes, notas, minimo, palavras, n, guia, teto, preferidas=(), fr
     candidatas.sort(key=lambda o: -notas.get(o[0], 1.))
     firmes = [o for o in candidatas if o[0] not in fracas]
     grupos = [[o for o in firmes if o[0] in preferidas], firmes, candidatas]
+    camadas = [grupos]
+    if casadas is not None:
+        certas = [[o for o in g if o[0] in casadas] for g in grupos]
+        camadas = [certas, grupos]
+        if vivas:
+            camadas.insert(0, [[o for o in g if o[0] in vivas] for g in certas[:2]])
     erro = None
-    for na_boca in (True, False):
-        for grupo in grupos:
-            if grupo:
-                try:
-                    return escolher_com_folga(grupo, [], n, guia, teto, so_na_boca=na_boca)
-                except ValueError as err:
-                    erro = err
+    for camada in camadas:
+        for na_boca in (True, False):
+            for grupo in camada:
+                if grupo:
+                    try:
+                        return escolher_com_folga(grupo, [], n, guia, teto, so_na_boca=na_boca)
+                    except ValueError as err:
+                        erro = err
     raise erro
 
 
@@ -378,9 +392,9 @@ def executar(a):
         from conferir import Conferente
         conferente = Conferente(a.conferir)
     try:
-        from timbre import instavel as medir_tom
+        from timbre import instavel as medir_tom, variacao as medir_vida
     except ImportError:
-        medir_tom = None
+        medir_tom = medir_vida = None
     pasta.mkdir(parents=True)
     json_gravar(pasta/"roteiro.json", linhas)
     total = max(round(l["end"]*SR) for l in linhas)
@@ -453,7 +467,7 @@ def executar(a):
                 ex = ESTILOS[estilo]
             else:
                 raise ValueError(f"Estilo não reconhecido: {estilo}")
-            expressoes, notas, ouvidos, guiadas = {}, {}, {}, set()
+            expressoes, notas, ouvidos, guiadas, casadas = {}, {}, {}, set(), set()
             perfil = refs.get(r["personagem"]) if a.neural else None
             if a.neural:
                 if not texto:
@@ -475,6 +489,10 @@ def executar(a):
                 # Do que as regras pedem ao que ainda não foi tentado: outra referência,
                 # depois a guia do ator com cada uma. Sem repetir combinação.
                 configuracoes = [(ref, entonacao)]
+                # Fala intensa: antes de trocar de referência, a voz intensa sem a guia do ator.
+                # A guia é o que mais atrapalha a pronúncia; a referência é o que dá a emoção.
+                if ex >= FALA_INTENSA and entonacao is not None:
+                    configuracoes.append((ref, None))
                 for ref_, guia_ in ((outra or ref, None), (ref, guia_extra), (outra, guia_extra)):
                     if not ref_:
                         continue
@@ -518,6 +536,8 @@ def executar(a):
                         avisos.append(f"{nome} recusada. {err}")
                         continue
                     detalhes[nome] = dict(texto=dito, referencia=Path(ref_).name if ref_ else None, guiada=guiar)
+                    if ref_ == ref:
+                        casadas.add(nome)
                     if conferente:
                         notas[nome], ouvidos[nome] = conferente.conferir(x, dito)
                         # Som inventado antes ou depois do texto: corta só ele, se o resto continuar valendo.
@@ -544,7 +564,7 @@ def executar(a):
                     arquivos = []
                 return [(p.stem, ler(p)) for p in arquivos if p.is_file()]
 
-            fracas, medidas = set(), set()
+            fracas, medidas, vida = set(), set(), {}
 
             def decidir(opcoes, dito, minimo, teto):
                 if a.neural and medir_tom:
@@ -554,13 +574,23 @@ def executar(a):
                             medidas.add(nome_)
                             if medir_tom(x_) > OSCILA:
                                 fracas.add(nome_)
+                            if ex >= FALA_INTENSA:
+                                vida[nome_] = medir_vida(recorte(x_))
+                # Fala intensa: entre as tomadas com a referência certa, a vez é das que têm
+                # pelo menos três quartos da variação de tom da mais viva.
+                vivas = None
+                if vida:
+                    daqui = [vida.get(o[0], 0) for o in opcoes if o[0] in casadas]
+                    if daqui and max(daqui) > 0:
+                        vivas = {o[0] for o in opcoes if o[0] in casadas and vida.get(o[0], 0) >= .75 * max(daqui)}
                 # Fala curta com alguma tomada entendida por inteiro: só essas concorrem.
                 # Sem isso, a que saiu "O dirijo" ganha de "Eu dirijo" por caber sem acelerar.
                 if len(dito.split()) < JULGAVEL and minimo and any(
                         notas.get(o[0], 0) >= limiar(APROVA, 1) for o in opcoes):
                     minimo = APROVA
                 (c, nome, x, y, info, alertas), extras = selecionar(
-                    opcoes, notas, minimo, len(dito.split()), n, g, teto, guiadas, fracas)
+                    opcoes, notas, minimo, len(dito.split()), n, g, teto, guiadas, fracas,
+                    casadas if a.neural else None, vivas)
                 if nome in fracas:
                     extras = extras + ["Tom instável nesta tomada. Ouça no painel."]
                 return (c, nome, x, y, info, alertas), extras
@@ -573,7 +603,8 @@ def executar(a):
                 for m, v in enumerate(l.get("alternativas") or []):
                     if isinstance(v, str) and v.strip() and v.strip() not in [t for t, _ in tentativas]:
                         tentativas.append((v.strip(), f"_a{m+1}"))
-            if a.neural and getattr(a, "encurtar", False):
+            # Com as alternativas já conferidas contra o inglês, as versões por regra vieram junto.
+            if a.neural and getattr(a, "encurtar", False) and not l.get("alternativas_conferidas"):
                 from encurtar import versoes
                 for m, v in enumerate(versoes(tentativas[-1][0])[-2:]):
                     if v not in [t for t, _ in tentativas]:
@@ -600,6 +631,8 @@ def executar(a):
                     todas.append((opcoes[-1], dito))
                     detalhes[nome_] = dict(texto=dito, referencia=guardada[1].get("referencia"),
                                            guiada=bool(guardada[1].get("guiada")), anterior=True)
+                    if ref and guardada[1].get("referencia") == Path(ref).name:
+                        casadas.add(nome_)
                     expressoes[nome_] = ex
                     if guardada[1].get("guiada"):
                         guiadas.add(nome_)
@@ -607,8 +640,10 @@ def executar(a):
                         notas[nome_], ouvidos[nome_] = conferente.conferir(guardada[0], dito)
                         detalhes[nome_].update(palavras=notas[nome_], ouvido=ouvidos[nome_])
                         try:
-                            # Continua aprovada e cabe: não precisa gerar nada.
-                            achou = decidir(opcoes, dito, APROVA, a.aceleracao_maxima), dito
+                            # Continua aprovada, cabe e foi gravada com a referência que a
+                            # emoção da fala pede: não precisa gerar nada.
+                            if nome_ in casadas:
+                                achou = decidir(opcoes, dito, APROVA, a.aceleracao_maxima), dito
                         except ValueError:
                             pass
                 novas_ate = len(opcoes)
@@ -622,6 +657,12 @@ def executar(a):
                         break
                     try:
                         achou = decidir(opcoes, dito, APROVA, a.aceleracao_maxima), dito
+                        # Fala intensa aprovada só com a voz que não combina: antes de aceitar,
+                        # a voz intensa ganha mais uma chance, sem a guia do ator.
+                        if ex >= FALA_INTENSA and achou[0][0][1] not in casadas and \
+                                cfg + 1 < len(configuracoes) and configuracoes[cfg + 1][0] == ref:
+                            reserva_de_emocao, achou = achou, None
+                            continue
                         break
                     except ValueError as err:
                         erro = erro or err
@@ -805,6 +846,17 @@ def executar(a):
             # Só a montagem bem-sucedida ocupa a janela. Uma recusa não bloqueia a próxima.
             fim_anterior = fim
             r.update(info, tomada=nome, bruto_ms=round(len(x)*1000/SR), audio=True)
+            if a.neural and nome in detalhes:
+                # Compatibilidade emocional: a referência usada é a que a intensidade pede?
+                # E quanto o tom da tomada varia, ao lado do quanto varia o do ator.
+                r["referencia_da_tomada"] = detalhes[nome].get("referencia")
+                r["referencia_compativel"] = nome in casadas
+                if medir_vida:
+                    r["entonacao_st"] = round(medir_vida(recorte(x)), 2)
+                    if fala_original is not None:
+                        r["entonacao_do_ator_st"] = round(medir_vida(fala_original), 2)
+                if not r["referencia_compativel"]:
+                    avisos.append("Voz de referência diferente da emoção da fala: a que combina não saiu com boa pronúncia.")
             if a.neural and nome in expressoes:
                 r["expressao"] = expressoes[nome]
                 r["entonacao_guiada"] = bool(r.get("entonacao_guiada"))

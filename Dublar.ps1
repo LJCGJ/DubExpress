@@ -27,6 +27,8 @@ param(
     [Parameter(ParameterSetName='Dublar')][switch]$Completo,
     # Opcional, com -Completo: arquivo GGUF de um modelo de linguagem local que revisa a traducao.
     [Parameter(ParameterSetName='Dublar')][string]$ModeloTexto,
+    # Opcional, com -ModeloTexto: segundo modelo GGUF, maior, so para as falas problematicas e as intensas.
+    [Parameter(ParameterSetName='Dublar')][string]$ModeloTextoMaior,
     [switch]$Offline
 )
 
@@ -144,6 +146,10 @@ function Executar-Completo([string]$Projeto, [string]$Destino, [string]$Origem) 
             if ($LASTEXITCODE -ne 0) { throw 'A instalacao do llama-cpp-python falhou. Veja a mensagem acima.' }
         }
         $extras = @('--modelo-texto', $gguf)
+        if ($ModeloTextoMaior) {
+            $extras += @('--modelo-texto-maior', (Resolve-Path -LiteralPath $ModeloTextoMaior -ErrorAction Stop).Path)
+            Write-Host 'Modo equilibrado: o modelo maior refaz so as falas problematicas (cerca de 90 segundos cada).'
+        }
         Write-Host 'A traducao sera revisada com o contexto da cena. Conte cerca de 10 segundos por fala.'
     }
     Write-Host 'Interpretando as falas. Em CPU, conte varios segundos por fala.'

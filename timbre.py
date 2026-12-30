@@ -25,6 +25,21 @@ def instavel(x):
     return float(np.mean(np.abs(12 * np.log2(f / np.median(f))) > 7)) if len(f) >= 15 else 0.
 
 
+def variacao(x):
+    """Quanto o tom sobe e desce na fala, em semitons (desvio em torno da mediana).
+
+    Fala lida sem emoção fica perto de 1 a 2; discussão e grito passam de 3. Os pontos
+    a mais de 7 semitons da mediana ficam de fora: são erro de medida ou troca de voz.
+    """
+    f = pm.Sound(np.asarray(x, "float64"), SR).to_pitch(.01, 70, 600).selected_array["frequency"]
+    f = f[f > 0]
+    if len(f) < 15:
+        return 0.
+    st = 12 * np.log2(f / np.median(f))
+    st = st[np.abs(st) <= 7]
+    return float(np.std(st)) if len(st) >= 10 else 0.
+
+
 def _cores(x):
     # Espectro médio suavizado em escala logarítmica. Não tenta replicar
     # as harmônicas nem os fonemas do idioma original.
