@@ -66,14 +66,96 @@ def _frases(texto):
     return max(1, len(re.findall(r"[.!?…]+(?=\s|[\"”’']*$)", texto.strip())))
 
 
+# Adjetivos comuns que mudam com o gênero de quem ouve. Forma masculina; a feminina troca o final.
+ADJETIVOS = ("louco maluco doido grosso maldoso malvado chato bonito lindo feio burro lerdo lento cego surdo "
+             "mentiroso medroso nojento safado metido teimoso fraco velho sozinho quieto calado ridículo "
+             "estúpido cretino otário bobo tonto sujo culpado atrasado enganado errado certo pronto "
+             "cansado maravilhoso perigoso corajoso esperto").split()
+PRIMEIRA = r"\b(?:eu|tô|estou|sou|fui|me|meu|minha|comigo)\b"
+TERCEIRA = r"\b(?:ele|ela|eles|elas|esse|essa|este|esta|aquele|aquela|cara|moço|moça|homem|mulher)\b"
+
+
+def _feminino(adj):
+    return adj[:-1] + "a"
+
+
+def corrigir_genero(texto, ouvinte):
+    """Concorda com quem ouve o adjetivo solto dirigido a ele. Devolve (texto, trocas).
+
+    Só mexe quando a frase não fala de si nem de um terceiro: "E também louco.",
+    dito a uma mulher, vira "E também louca."; "Ele é louco." e "Eu tô louco." ficam.
+    """
+    if ouvinte not in GENERO or re.search(PRIMEIRA, texto, re.I) or re.search(TERCEIRA, texto, re.I):
+        return texto, []
+    trocas = []
+
+    def por(m):
+        palavra = m.group(0)
+        base = palavra.lower()
+        masc = base if base in ADJETIVOS else base[:-1] + "o"
+        certo = _feminino(masc) if ouvinte == "female" else masc
+        if certo == base:
+            return palavra
+        trocas.append(f"{palavra} → {certo}")
+        return certo.capitalize() if palavra[0].isupper() else certo
+
+    formas = "|".join(ADJETIVOS + [_feminino(a) for a in ADJETIVOS])
+    return re.sub(rf"\b(?:{formas})\b", por, texto, flags=re.I), trocas
+
+
+def grupos(falas):
+    """Frases partidas em falas seguidas do mesmo personagem: listas de índices.
+
+    Sinal: a fala termina em reticências ou sem pontuação e a seguinte, colada a
+    ela, começa com minúscula.
+    """
+    saida, k = [], 0
+    while k < len(falas) - 1:
+        g = [k]
+        while g[-1] + 1 < len(falas) and len(g) < 3:
+            a, b = falas[g[-1]], falas[g[-1] + 1]
+            fim, ini = a["source_text"].strip(), b["source_text"].strip()
+            aberta = fim.endswith(("...", "…", "-", "—", ",")) or (fim and fim[-1].isalnum())
+            if a["nome"] == b["nome"] and aberta and ini[:1].islower() and b["start"] - a["end"] < 1.:
+                g.append(g[-1] + 1)
+            else:
+                break
+        if len(g) > 1:
+            saida.append(g)
+        k = g[-1] + 1
+    return saida
+
+
+def pedido_do_grupo(falas, g, contexto=3):
+    f = falas[g[0]]
+    cena = [f"{'>>' if j in g else '  '} {falas[j]['nome']}: {falas[j]['source_text'].strip()}"
+            for j in range(max(0, g[0] - contexto), min(len(falas), g[-1] + contexto + 1))]
+    quem = f["nome"] + (f" ({GENERO[f['genero']]})" if f.get("genero") in GENERO else "")
+    outro = _ouvinte(falas, g[0], g[-1])
+    com = ""
+    if outro:
+        com = f" Fala com: {outro['nome']}" + (f" ({GENERO[outro['genero']]})." if outro.get("genero") in GENERO else ".")
+    partes = "\n".join(f"Parte {n+1} ({falas[j]['end']-falas[j]['start']:.1f} s): \"{falas[j]['source_text'].strip()}\" "
+                       f"Rascunho: \"{falas[j]['target_text'].strip()}\"" for n, j in enumerate(g))
+    return (f"Cena:\n" + "\n".join(cena) + f"\n\nQuem fala: {quem}.{com}\n"
+            f"As {len(g)} falas marcadas com >> são UMA frase só, partida em {len(g)} pedaços. "
+            f"Traduza a frase inteira e devolva os {len(g)} pedaços, na ordem, cada um correspondendo ao seu pedaço em inglês.\n"
+            f"{partes}\nResponda só com JSON: {{\"partes\": [{', '.join(['\"...\"'] * len(g))}]}}")
+
+
+def _ouvinte(falas, primeiro, ultimo=None):
+    ultimo = primeiro if ultimo is None else ultimo
+    return next((falas[j] for j in (primeiro - 1, ultimo + 1, primeiro - 2, ultimo + 2)
+                 if 0 <= j < len(falas) and falas[j]["nome"] != falas[primeiro]["nome"]), None)
+
+
 def pedido(falas, k, contexto=3):
     """`falas`: em ordem, com nome, genero, source_text, target_text, start, end."""
     f = falas[k]
     cena = [f"{'>>' if j == k else '  '} {falas[j]['nome']}: {falas[j]['source_text'].strip()}"
             for j in range(max(0, k - contexto), min(len(falas), k + contexto + 1))]
     quem = f["nome"] + (f" ({GENERO[f['genero']]})" if f.get("genero") in GENERO else "")
-    outro = next((falas[j] for j in (k - 1, k + 1, k - 2, k + 2)
-                  if 0 <= j < len(falas) and falas[j]["nome"] != f["nome"]), None)
+    outro = _ouvinte(falas, k)
     com = ""
     if outro:
         com = f" Fala com: {outro['nome']}" + (f" ({GENERO[outro['genero']]})." if outro.get("genero") in GENERO else ".")
@@ -145,6 +227,25 @@ class Adaptador:
     def adaptar(self, falas, k):
         """Devolve (normal, curta, recusas). `normal` é None quando vale o rascunho."""
         return escolher(falas, k, lambda t: self._perguntar(pedido(falas, k), t))
+
+    def adaptar_grupo(self, falas, g):
+        """Uma frase partida em várias falas. Devolve (partes ou None, recusas)."""
+        return escolher_grupo(falas, g, lambda t: self._perguntar(pedido_do_grupo(falas, g), t))
+
+
+def escolher_grupo(falas, g, perguntar):
+    recusas = []
+    for temperatura in (0., .5, .8):
+        partes = perguntar(temperatura).get("partes")
+        if not isinstance(partes, list) or len(partes) != len(g) or not all(isinstance(p, str) for p in partes):
+            recusas.append(f"partes: resposta fora do formato ({str(partes)[:60]})")
+            continue
+        motivos = [aceitavel(p, falas[j]["source_text"]) for p, j in zip(partes, g)]
+        # Um pedaço não pode repetir o vizinho: é o modelo pondo a frase inteira num só.
+        if not any(motivos) and len({" ".join(_palavras(p)) for p in partes}) == len(partes):
+            return [p.strip() for p in partes], recusas
+        recusas.append("partes: " + " / ".join(f"«{p.strip()}»" + (f" ({m})" if m else "") for p, m in zip(partes, motivos)))
+    return None, recusas
 
 
 def escolher(falas, k, perguntar):

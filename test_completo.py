@@ -203,15 +203,31 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((r["tomada"], r["palavras"]), ("SEG_0003_t2", 1.))
         self.assertEqual(len(self.chamadas), 2)
 
-    def test_nenhuma_tomada_certa_gera_mais_uma(self):
-        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, .3, .9], intensas=True)
+    def test_pronuncia_ruim_tenta_outra_configuracao(self):
+        # As duas tomadas guiadas pelo ator saem com a nota abaixo de 0,5: rejeitadas.
+        # A leva seguinte, sem a guia, traz uma aprovada.
+        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, .3, .95, .4], intensas=True)
         self.assertEqual(codigo, 0)
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
-        self.assertEqual(r["tomada"], "SEG_0003_t3")
-        self.assertEqual([c["estilo"] for c in self.chamadas], [True, False, False])
+        self.assertEqual((r["tomada"], r["faixa"], r["configuracoes_tentadas"]), ("SEG_0003_t3", "aprovada", 2))
+        self.assertEqual([c["estilo"] for c in self.chamadas], [True, True, False, False])
+        self.assertEqual(r["tomadas"]["SEG_0003_t1"]["palavras"], .2)
+
+    def test_nota_media_so_vale_depois_de_comparar_com_outra_configuracao(self):
+        # 0,8 na primeira leva não basta para parar; depois da segunda, sem nada melhor, ela fica.
+        codigo, saida, _ = self.rodar("--de", 5, "--tomadas", 1, notas=[.8, .6, .3, .2], intensas=True)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual((r["tomada"], r["faixa"]), ("SEG_0003_t1", "comparada"))
+        self.assertEqual(len(self.chamadas), 2)
+
+    def test_tomada_aprovada_encerra_a_busca(self):
+        codigo, saida, _ = self.rodar("--de", 5, notas=[.95, .2], intensas=True)
+        self.assertEqual(len(self.chamadas), 2)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual((r["tomada"], r["configuracoes_tentadas"]), ("SEG_0003_t1", 1))
 
     def test_se_todas_erram_o_texto_entra_a_voz_do_dub(self):
-        codigo, saida, _ = self.rodar("--de", 5, "--vozes-do-dub", "--aceleracao-maxima", 1.2, notas=[.2, .3, .1])
+        codigo, saida, _ = self.rodar("--de", 5, "--vozes-do-dub", "--aceleracao-maxima", 1.2, notas=[.2, .3, .1] + [.1] * 12)
         self.assertEqual(codigo, 0)
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual((resumo["voz_de_reserva"], resumo["palavras_em_duvida"]), (1, []))
@@ -219,20 +235,23 @@ class ProjetoFalso(unittest.TestCase):
     def test_sem_reserva_a_fala_em_duvida_entra_com_aviso(self):
         # A voz do Dub para esta fala tem 4 s: não cabe, então não serve de reserva.
         motor.salvar(self.projeto / "audio_cache" / "h2.wav", som(4000))
-        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, .3, .1])
+        # Nenhuma tomada passa de 0,75 em nenhuma configuração; a melhor tem 0,6.
+        codigo, saida, _ = self.rodar("--de", 5, notas=[.2, .3, .6, .2] + [.2] * 12)
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual(resumo["palavras_em_duvida"], ["SEG_0003"])
+        self.assertEqual(json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]["faixa"], "mediana")
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
         self.assertTrue(any("O reconhecedor ouviu outra coisa" in a for a in r["avisos"]))
 
     def test_frase_curta_nao_e_reprovada_pelo_reconhecedor(self):
         # Nenhuma das três tomadas foi entendida. Em frase curta a nota não reprova: uma delas entra.
-        codigo, saida, _ = self.rodar("--ate", 2.5, "--tomadas", 1, notas=[0., 0., 0.])
+        codigo, saida, _ = self.rodar("--ate", 2.5, "--tomadas", 1, notas=[0.] * 12)
         self.assertEqual(codigo, 0)
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
         self.assertTrue(r["audio"])
         self.assertEqual(r["palavras"], 0.)
-        self.assertEqual(len(self.chamadas), 3)
+        # Três tomadas na primeira leva e mais uma em cada configuração seguinte.
+        self.assertEqual(len(self.chamadas), 5)
 
     def test_frase_curta_ganha_tres_tomadas_e_fica_a_mais_clara(self):
         # "Tudo bem?" tem duas palavras: três tomadas, mesmo pedindo uma, e fica a de melhor nota.
@@ -259,9 +278,9 @@ class ProjetoFalso(unittest.TestCase):
         # As duas tomadas cabem e dizem o texto. Fica a primeira, guiada pela fala original.
         codigo, saida, _ = self.rodar("--tomadas", 2, "--de", 5, notas=[1., 1.], intensas=True)
         self.assertEqual(codigo, 0)
-        self.assertEqual([c["estilo"] for c in self.chamadas], [True, False])
+        self.assertEqual([c["estilo"] for c in self.chamadas], [True, True])
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))
-        self.assertTrue(all(x["tomada"].endswith("_t1") and x["entonacao_guiada"] for x in r))
+        self.assertTrue(all(x["entonacao_guiada"] and x["faixa"] == "aprovada" for x in r))
         # E a voz do Dub não entra de reserva: trocaria de voz no meio da cena.
         self.assertFalse(any("audio_reserva" in l for l in json.loads((saida / "roteiro.json").read_text(encoding="utf-8"))))
 

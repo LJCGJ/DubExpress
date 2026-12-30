@@ -74,11 +74,20 @@ Como a referência está em outro idioma, parte da pronúncia dela passa para o 
 
 A referência intensa aceita falas menos parecidas com a voz típica do personagem, porque quem grita soa diferente de si mesmo, mas a fala ainda precisa parecer mais com ele do que com os outros. `--sem-entonacao` desliga a guia do ator. A voz do Dub não entra de reserva quando as vozes são as do vídeo: trocaria de voz no meio da cena.
 
-**Palavras conferidas.** O sintetizador às vezes troca ou engole palavras: num teste, "minha avó" saiu "minha árvore". Um reconhecedor de fala ouve cada tomada e compara com o roteiro. Em frases de três palavras ou mais, a tomada que não diz o texto perde para a que diz; se nenhuma diz, o programa gera mais uma; se ainda assim nenhuma serve, entra a voz do Dub. Frases de uma ou duas palavras não são julgadas, porque o reconhecedor erra demais nelas. O relatório guarda a nota (`palavras`) e o que foi ouvido (`ouvido`). Desligue com `--sem-conferencia`.
+**Controle de qualidade das tomadas.** O sintetizador às vezes troca, engole ou inventa palavras: num teste, "Maldoso! E louco." saiu algo como "Puno pai!". Um reconhecedor de fala ouve cada tomada e mede quanto do texto entendeu. Os limites são experimentais:
+
+| Entendido | O que acontece |
+|---|---|
+| 90% ou mais | Aprovada, se couber. |
+| 75% a 89% | Só vale depois de comparada com as tomadas de outra configuração. |
+| 50% a 74% | Gera novas tomadas. Só entra se nada melhor aparecer, e avisada. |
+| Abaixo de 50% | Rejeitada. Só entra se for a única coisa que existe, e avisada. |
+
+Quando a primeira leva não é aprovada, o programa tenta outras configurações de voz, sem repetir combinação: a outra referência do personagem (normal ou intensa), depois a fala do ator como guia com cada uma. São até quatro configurações por texto. Se a pronúncia sai aprovada e mesmo assim a fala não cabe, ele não insiste em outra voz: passa para o texto mais curto. Em fala de uma ou duas palavras o reconhecedor erra demais para reprovar: "aprovada" é ter ouvido tudo, e abaixo disso a nota só ordena. O relatório traz a nota e o que foi ouvido em cada tomada (`tomadas`), e a faixa da escolhida. Desligue com `--sem-conferencia`.
 
 **Encaixe: nenhuma fala é descartada.** O programa para na primeira etapa que serve.
 
-1. A tomada dentro da voz original, até 1,08× (`--aceleracao-maxima`, experimental, vai até 1,3).
+1. A tomada dentro da voz original, até 1,08× (`--aceleracao-maxima`). Depois de esgotados os textos, vale até 1,15× (`--aceleracao-necessaria`). Acima disso, só no item 4.
 2. A mesma, usando o silêncio depois da fala (até 0,3 s, sem encostar na seguinte).
 3. O texto encurtado. `encurtar.py` gera versões mais curtas por regras do português falado: contrações ("está" vira "tá"), muletas do começo ("Sim,", "Bem,"), o sujeito que o verbo já indica e o vocativo do fim. As duas mais curtas são sintetizadas e passam pelas etapas 1 e 2. O texto original fica no relatório e a legenda mostra o que foi dito.
 4. Se nem assim couber, a fala entra inteira, começando com o ator e seguindo além da janela. Se fosse entrar na fala seguinte, ela é acelerada só o bastante para terminar antes, até 1,25×. O relatório diz quanto ela passa do tempo e, se mesmo assim entrar na seguinte, marca o conflito para revisão.
@@ -91,7 +100,7 @@ Antes de montar o roteiro, o programa compara a voz de cada fala com a voz típi
 
 ### Tradução revisada com o contexto da cena (opcional)
 
-A tradução do Dub é feita fala por fala e erra o que depende do contexto: a frase partida em duas falas, o gênero de quem ouve, a parte que ficou de fora. Com `--modelo-texto ARQUIVO.gguf`, um modelo de linguagem local revisa cada fala recebendo as três falas antes e depois, quem fala e com quem, o tempo disponível, se a fala é intensa e o rascunho do Dub. Ele devolve o rascunho corrigido e uma versão curta, que é tentada quando a fala não cabe.
+A tradução do Dub é feita fala por fala e erra o que depende do contexto: a frase partida em duas falas, o gênero de quem ouve, a parte que ficou de fora. Com `--modelo-texto ARQUIVO.gguf` (ou `.\Dublar.ps1 ... -Completo -ModeloTexto ARQUIVO.gguf`), um modelo de linguagem local revisa cada fala recebendo as três falas antes e depois, quem fala e com quem, o tempo disponível, se a fala é intensa e o rascunho do Dub. Ele devolve o rascunho corrigido e uma versão curta, que é tentada quando a fala não cabe.
 
 ~~~powershell
 & $py -m pip install -r requirements-texto.txt
@@ -99,6 +108,8 @@ A tradução do Dub é feita fala por fala e erra o que depende do contexto: a f
 ~~~
 
 Testado com o Gemma 3 4B em GGUF (2,5 GB, cerca de 10 s por fala em 2 núcleos). O Gemma tem termos de uso próprios, que não são uma licença livre: por isso o modelo não vem com o projeto nem é baixado sozinho. Os dois modelos de licença Apache testados (Qwen3 4B e Qwen2.5 7B) erraram mais, com palavras em inglês, termos ofensivos fora de lugar e até texto em chinês.
+
+A frase partida em falas seguidas do mesmo personagem é traduzida inteira e devolvida em pedaços. Depois, o adjetivo solto dirigido a quem ouve é concordado com o gênero dele por regra ("E também louco.", dito a uma mulher, vira "E também louca."), porque o modelo pequeno erra isso.
 
 Modelo pequeno erra, então nada do que ele escreve entra sem passar por checagens: não pode ser muito mais longo que a fala em inglês, ter mais frases, mudar a pontuação final (pergunta, grito, reticências), deixar palavra em inglês, nem trazer a fala vizinha. Reprovou três vezes, vale o rascunho. Em fala de uma ou duas palavras o rascunho fica sempre. O relatório mostra o que mudou e o que foi recusado. As checagens não pegam uma palavra errada dentro de uma frase bem formada: leia a tabela de traduções revisadas.
 

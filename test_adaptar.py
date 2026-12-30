@@ -1,6 +1,6 @@
 import unittest
 
-from adaptar import aceitavel, escolher, pedido
+from adaptar import aceitavel, corrigir_genero, escolher, escolher_grupo, grupos, pedido, pedido_do_grupo
 
 CENA = [dict(nome="Guarda", genero="male", source_text="Do you know this guy?", target_text="Esse cara?", start=0., end=1.),
         dict(nome="Ana", genero="female", source_text="Well, you look...", target_text="Bem, você parece...", start=1., end=2.),
@@ -73,6 +73,52 @@ class Escolha(unittest.TestCase):
     def test_curta_so_vale_se_for_mais_curta(self):
         _, curta, _ = escolher(CENA, 0, lambda t: {"normal": "Você conhece esse cara?", "curta": "Você conhece esse cara?"})
         self.assertIsNone(curta)
+
+
+class FrasePartida(unittest.TestCase):
+    def test_acha_a_frase_partida_em_falas_do_mesmo_personagem(self):
+        self.assertEqual(grupos(CENA), [[1, 2]])
+        # Outro personagem, ou a seguinte começando com maiúscula, não forma grupo.
+        solta = [dict(CENA[1]), dict(CENA[2], source_text="Terrible! And also old.")]
+        self.assertEqual(grupos(solta), [])
+        longe = [dict(CENA[1]), dict(CENA[2], start=4., end=5.)]
+        self.assertEqual(grupos(longe), [])
+
+    def test_pedido_do_grupo_marca_os_pedacos_e_quem_ouve(self):
+        p = pedido_do_grupo(CENA, [1, 2])
+        self.assertIn(">> Ana: Well, you look...", p)
+        self.assertIn(">> Ana: terrible! And also old.", p)
+        self.assertIn("Fala com: Guarda (homem).", p)
+        self.assertIn('{"partes": ["...", "..."]}', p)
+
+    def test_aceita_os_pedacos_quando_todos_passam(self):
+        partes, recusas = escolher_grupo(CENA, [1, 2], lambda t: {"partes": ["Olha, você tá...", "horrível! E velho também."]})
+        self.assertEqual((partes, recusas), (["Olha, você tá...", "horrível! E velho também."], []))
+
+    def test_recusa_numero_errado_de_pedacos_ou_pedaco_ruim(self):
+        respostas = iter([{"partes": ["Olha, você tá horrível e velho."]},
+                          {"partes": ["Olha, você tá horrível.", "E velho também."]},
+                          {"partes": ["Olha, você tá...", "horrível! E velho."]}])
+        partes, recusas = escolher_grupo(CENA, [1, 2], lambda t: next(respostas))
+        self.assertEqual(partes, ["Olha, você tá...", "horrível! E velho."])
+        self.assertEqual(len(recusas), 2)
+
+
+class Genero(unittest.TestCase):
+    def test_adjetivo_solto_concorda_com_quem_ouve(self):
+        self.assertEqual(corrigir_genero("Maldoso! E também louco.", "female"),
+                         ("Maldosa! E também louca.", ["Maldoso → maldosa", "louco → louca"]))
+        self.assertEqual(corrigir_genero("Você é bem... grossa!", "male")[0], "Você é bem... grosso!")
+
+    def test_nao_mexe_quando_fala_de_si_ou_de_outra_pessoa(self):
+        for texto in ("Eu tô louco.", "Ele é louco.", "Não me chama de louca.", "Esse cara é maluco."):
+            self.assertEqual(corrigir_genero(texto, "female"), (texto, []))
+
+    def test_sem_genero_conhecido_nao_mexe(self):
+        self.assertEqual(corrigir_genero("E também louco.", None), ("E também louco.", []))
+
+    def test_o_que_ja_concorda_fica(self):
+        self.assertEqual(corrigir_genero("Tá louca?", "female"), ("Tá louca?", []))
 
 
 if __name__ == "__main__":

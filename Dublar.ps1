@@ -25,6 +25,8 @@ param(
     # Depois do Dub, refaz as vozes com interpretacao (Chatterbox ONNX em CPU),
     # mixa com o fundo e gera outro MP4. Exige Python 3.12 x64 e cerca de 1,6 GB de modelo.
     [Parameter(ParameterSetName='Dublar')][switch]$Completo,
+    # Opcional, com -Completo: arquivo GGUF de um modelo de linguagem local que revisa a traducao.
+    [Parameter(ParameterSetName='Dublar')][string]$ModeloTexto,
     [switch]$Offline
 )
 
@@ -131,8 +133,21 @@ function Executar-Completo([string]$Projeto, [string]$Destino, [string]$Origem) 
         & $py $programa --baixar-modelo $voz | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'O modelo de voz nao foi baixado por inteiro. Tente de novo em alguns minutos.' }
     }
+    $extras = @()
+    if ($ModeloTexto) {
+        $gguf = (Resolve-Path -LiteralPath $ModeloTexto -ErrorAction Stop).Path
+        & $py -c 'import llama_cpp' 2>$null | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            if ($Offline) { throw 'Falta o llama-cpp-python. Rode uma vez com -ModeloTexto e internet.' }
+            Write-Host 'Instalando o leitor do modelo de texto...'
+            & $py -m pip install --disable-pip-version-check --only-binary llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r (Join-Path $PSScriptRoot 'requirements-texto.txt') | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'A instalacao do llama-cpp-python falhou. Veja a mensagem acima.' }
+        }
+        $extras = @('--modelo-texto', $gguf)
+        Write-Host 'A traducao sera revisada com o contexto da cena. Conte cerca de 10 segundos por fala.'
+    }
     Write-Host 'Interpretando as falas. Em CPU, conte varios segundos por fala.'
-    & $py $programa $Projeto $Destino --modelo-onnx $voz --video $Origem | Out-Host
+    & $py $programa $Projeto $Destino --modelo-onnx $voz --video $Origem @extras | Out-Host
     # 0 = todas as falas; 2 = alguma ficou sem dublagem (o MP4 existe e o painel mostra qual).
     if ($LASTEXITCODE -notin 0,2) { throw "O modo completo encerrou com codigo $LASTEXITCODE. Veja a mensagem acima." }
     return $LASTEXITCODE

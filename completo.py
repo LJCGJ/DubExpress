@@ -130,7 +130,7 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
                      start=float(f["start"]), end=float(f["end"]),
                      source_text=f.get("source_text", ""), target_text=f["target_text"].strip(),
                      estilo="auto", semitons="auto")
-        for chave in ("alternativas", "texto_do_dub", "personagem_anterior"):
+        for chave in ("alternativas", "texto_do_dub", "personagem_anterior", "revisao"):
             if f.get(chave):
                 linha[chave] = f[chave]
         if f.get("overlapped"):
@@ -354,21 +354,47 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
     cena = [dict(nome=nomes.get(f.get("character_id"), "Alguém"), genero=generos.get(f.get("character_id")),
                  source_text=f.get("source_text") or "", target_text=(f.get("target_text") or "").strip(),
                  start=f["start"], end=f["end"], expressao=medida.get(f["segment_id"], 0)) for f in falas]
-    mudancas, recusas = {}, {}
-    for k, f in enumerate(falas):
-        if (de is not None and f["end"] <= de) or (ate is not None and f["start"] >= ate):
+    mudancas, recusas, em_grupo = {}, {}, set()
+
+    def fora(f):
+        return (de is not None and f["end"] <= de) or (ate is not None and f["start"] >= ate)
+
+    def aplicar(k, novo, origem):
+        f = falas[k]
+        if novo and novo != cena[k]["target_text"]:
+            f.setdefault("texto_do_dub", cena[k]["target_text"])
+            f["target_text"] = cena[k]["target_text"] = novo
+            mudancas[f["segment_id"]] = (f["texto_do_dub"], novo)
+            f["revisao"] = origem
+
+    import adaptar
+    # Primeiro as frases partidas em várias falas: são traduzidas inteiras e redistribuídas.
+    for g in adaptar.grupos(cena):
+        if any(fora(falas[k]) or not cena[k]["target_text"] for k in g):
             continue
-        if not cena[k]["source_text"].strip() or not cena[k]["target_text"] or f.get("kind") == "singing":
-            continue
-        normal, curta, recusadas = adaptador.adaptar(cena, k)
+        partes, recusadas = adaptador.adaptar_grupo(cena, g)
         if recusadas:
-            recusas[f["segment_id"]] = recusadas
-        if normal:
-            f["texto_do_dub"] = cena[k]["target_text"]
-            f["target_text"] = normal
-            mudancas[f["segment_id"]] = (cena[k]["target_text"], normal)
-        if curta:
-            f["alternativas"] = [curta]
+            recusas[falas[g[0]]["segment_id"]] = recusadas
+        if partes:
+            for k, parte in zip(g, partes):
+                aplicar(k, parte, "frase inteira")
+            em_grupo.update(g)
+    for k, f in enumerate(falas):
+        if fora(f) or not cena[k]["source_text"].strip() or not cena[k]["target_text"] or f.get("kind") == "singing":
+            continue
+        if k not in em_grupo:
+            normal, curta, recusadas = adaptador.adaptar(cena, k)
+            if recusadas:
+                recusas.setdefault(f["segment_id"], []).extend(recusadas)
+            aplicar(k, normal, "contexto")
+            if curta:
+                f["alternativas"] = [curta]
+        # Por último, a concordância com quem ouve, que o modelo pequeno erra.
+        ouvinte = adaptar._ouvinte(cena, k)
+        certo, trocas = adaptar.corrigir_genero(cena[k]["target_text"], (ouvinte or {}).get("genero"))
+        if trocas:
+            aplicar(k, certo, (f.get("revisao") + " + " if f.get("revisao") else "") + "gênero: " + ", ".join(trocas))
+            f["alternativas"] = [adaptar.corrigir_genero(v, ouvinte.get("genero"))[0] for v in f.get("alternativas", [])]
         print(f"  texto {k+1}/{len(falas)}", end="\r", flush=True)
     return mudancas, recusas
 
@@ -548,6 +574,8 @@ def resumo(relatorio, avisos_voz):
         encurtadas=[r["id"] for r in falas if "texto_original" in r],
         nao_couberam=[r["id"] for r in falas if "passa_da_janela_s" in r],
         conflitos=[r["id"] for r in falas if r.get("conflito")],
+        faixas={f: sum(1 for r in falas if r.get("faixa") == f) for f in ("aprovada", "comparada", "mediana", "rejeitada")},
+        tomadas_geradas=sum(len(r.get("tomadas", {})) for r in relatorio),
         avisos_de_voz=avisos_voz)
 
 
@@ -574,13 +602,29 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
     texto += tabela("Personagens corrigidos pela voz", ["Tempo", "Fala", "Era de", "Passou para", "Texto"],
                     [(hora(r["inicio"]), r["id"], por_id[r["id"]]["personagem_anterior"], r["personagem"], r["texto"])
                      for r in relatorio if por_id.get(r["id"], {}).get("personagem_anterior")], "Nenhum.")
-    texto += tabela("Tradução revisada pelo modelo de texto", ["Tempo", "Fala", "Inglês", "Tradução do Dub", "Revisada"],
+    texto += tabela("Tradução revisada pelo modelo de texto", ["Tempo", "Fala", "Inglês", "Tradução do Dub", "Revisada", "Como"],
                     [(hora(r["inicio"]), r["id"], por_id[r["id"]].get("source_text", ""), por_id[r["id"]]["texto_do_dub"],
-                      por_id[r["id"]]["target_text"]) for r in relatorio if por_id.get(r["id"], {}).get("texto_do_dub")],
+                      por_id[r["id"]]["target_text"], por_id[r["id"]].get("revisao", ""))
+                     for r in relatorio if por_id.get(r["id"], {}).get("texto_do_dub")],
                     "Nenhuma fala mudou, ou a rodada não usou o modelo de texto.")
     if recusas_de_texto:
         texto += tabela("Propostas do modelo de texto que foram recusadas", ["Fala", "Proposta e motivo"],
                         [(i, "; ".join(r)) for i, r in sorted(recusas_de_texto.items())], "Nenhuma.")
+    nomes_das_faixas = dict(aprovada="aprovada (90% ou mais)", comparada="aceita depois de comparar (75% a 89%)",
+                            mediana="mediana, para revisar (50% a 74%)", rejeitada="rejeitada (abaixo de 50%), para revisar")
+    conferidas = [r for r in falas if "faixa" in r]
+    if conferidas:
+        contagem = {f: sum(1 for r in conferidas if r["faixa"] == f) for f in nomes_das_faixas}
+        texto += ["## Controle de qualidade das tomadas", "",
+                  "Um reconhecedor de fala ouve cada tomada e mede quanto do texto ele entendeu. "
+                  "Em fala de uma ou duas palavras a medida é mais frouxa, porque o reconhecedor erra mais nelas.", "",
+                  ", ".join(f"{n} {f}" + ("s" if n != 1 else "") for f, n in contagem.items() if n) + ".", ""]
+        texto += tabela("Falas que precisaram de mais de uma configuração, ou ficaram abaixo de aprovada",
+                        ["Tempo", "Fala", "Texto", "Resultado", "Entendido", "Ouviu", "Configurações", "Tomadas"],
+                        [(hora(r["inicio"]), r["id"], r["texto"], nomes_das_faixas[r["faixa"]], f"{round(100 * r['palavras'])}%",
+                          r.get("ouvido", ""), r.get("configuracoes_tentadas", 1), len(r.get("tomadas", {})))
+                         for r in conferidas if r["faixa"] != "aprovada" or r.get("configuracoes_tentadas", 1) > 1],
+                        "Todas aprovadas na primeira configuração.")
     texto += tabela("Falas encurtadas", ["Tempo", "Fala", "Texto do roteiro", "Texto dublado"],
                     [(hora(r["inicio"]), r["id"], r["texto_original"], r["texto"]) for r in falas if "texto_original" in r],
                     "Nenhuma.")
@@ -709,7 +753,7 @@ def rodar(a):
                     l["estilo"] = "tenso"
                 else:
                     l["estilo"] = "natural"
-                    l["guia_de_voz"] = False
+                    l["guia_so_se_preciso"] = True
         presentes = {l["character_id"] for l in linhas}
         mapa = {c: v for c, v in mapa.items() if c in presentes}
         avisos_voz = [a for a in avisos_voz if a.split(" ", 1)[0] in presentes]
@@ -738,6 +782,7 @@ def rodar(a):
         ajustar_timbre=timbre_disponivel(a), modelo_onnx=a.modelo_onnx, device="cpu",
         entonacao=a.entonacao or not (a.sem_entonacao or a.vozes_do_dub), aceleracao_maxima=a.aceleracao_maxima,
         cache=None if a.sem_cache else (a.cache or pasta.with_name("cache-de-tomadas")),
+        aceleracao_necessaria=max(a.aceleracao_maxima, a.aceleracao_necessaria),
         conferir=conferencia(a), encurtar=not a.sem_encurtar, nunca_descartar=not a.descartar))
     relatorio = json_ler(pasta / "relatorio.json")
     linhas = json_ler(pasta / "roteiro.json")
@@ -773,6 +818,8 @@ def parser():
                    help="Opcional: modelo de linguagem local que revisa a tradução com o contexto da cena")
     p.add_argument("--cache", type=Path, help="Pasta das tomadas guardadas (padrão: cache-de-tomadas ao lado da saída)")
     p.add_argument("--sem-cache", action="store_true", help="Gerar todas as tomadas de novo")
+    p.add_argument("--aceleracao-necessaria", type=float, default=1.15, metavar="X",
+                   help="Até quanto acelerar quando nada coube no limite normal (padrão 1.15)")
     p.add_argument("--sem-encurtar", action="store_true",
                    help="Não tentar versões mais curtas do texto quando a fala não cabe")
     p.add_argument("--descartar", action="store_true",
