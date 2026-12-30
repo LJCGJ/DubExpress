@@ -4,6 +4,9 @@ from conferir import CORTE, analisar, nota, palavras, parecidas
 
 
 class Conferir(unittest.TestCase):
+    def test_hifen_no_meio_da_palavra_nao_conta_como_erro(self):
+        self.assertEqual(analisar("Precisamos verificar.", "Precisa-mos verificar.")[0], 1.)
+
     def test_acento_pontuacao_e_fala_coloquial_nao_contam(self):
         self.assertEqual(palavras("Tá tudo certo aí?"), ["esta", "tudo", "certo", "ai"])
         self.assertEqual(nota("Eu tô dirigindo.", "Eu estou dirigindo"), 1.)

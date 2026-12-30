@@ -21,12 +21,43 @@ class Checagens(unittest.TestCase):
         self.assertIn("mais frases", aceitavel("Tudo bem, senhorita? Ele é seu?", "You okay, miss?"))
         self.assertIn("mais frases", aceitavel("Tô, sim. Tô tudo bem.", "Yeah, I'm good."))
         self.assertIsNone(aceitavel("Tá bom, beleza. Sim, só tô brincando.", "Okay, alright. Yeah, just messing around."))
-        self.assertIsNone(aceitavel("É, ele é... meu namorado.", "Yeah, he's... my boyfriend."))
+        self.assertIsNone(aceitavel("É, ele é... meu namorado.", "Yeah, he's... my boyfriend.", completa=True))
 
     def test_recusa_quem_muda_a_pontuacao_da_emocao(self):
         self.assertIn("pontuação", aceitavel("Você é bem malvada.", "Well, you're pretty..."))
         self.assertIn("pontuação", aceitavel("Chega.", "That's enough!"))
-        self.assertIn("pontuação", aceitavel("Você vem.", "You coming?"))
+        self.assertIn("pergunta", aceitavel("Você vem.", "You coming?"))
+
+    def test_recusa_quem_perde_a_pergunta_ou_a_hesitacao_do_meio(self):
+        self.assertIn("pergunta", aceitavel("Precisamos verificar.", "Really? We gotta run these plates."))
+        self.assertIsNone(aceitavel("Sério? Vou checar a placa.", "Really? We gotta run these plates."))
+        self.assertIn("hesitação", aceitavel("É, é meu namorado.", "Yeah, he's... my boyfriend.", completa=True))
+        self.assertIsNone(aceitavel("É, ele é... meu namorado.", "Yeah, he's... my boyfriend.", completa=True))
+
+    def test_em_fala_de_duas_palavras_a_proposta_so_entra_como_alternativa(self):
+        from adaptar import escolher
+        falas = [dict(nome="Ana", source_text="I'm driving.", target_text="Eu tô dirigindo.", start=0, end=1)]
+        resposta = lambda t, r=None: {"normal": "Eu dirijo.", "curta": "Eu vou."}
+        # O rascunho fica; a proposta vira a alternativa para quando ele não couber. A "curta" não entra.
+        self.assertEqual(escolher(falas, 0, resposta)[:2], (None, "Eu dirijo."))
+        falas[0].update(source_text="Why? Crazy?", target_text="Por quê?")
+        self.assertEqual(escolher(falas, 0, lambda t, r=None: {"normal": "Por que não?", "curta": "Por quê?"})[:2], (None, None))
+
+    def test_segunda_tentativa_conta_ao_modelo_o_que_foi_recusado(self):
+        from adaptar import escolher
+        falas = [dict(nome="Guarda", source_text="Really? We gotta run these plates.", target_text="Verificar as placas.", start=0, end=1)]
+        pedidos = []
+
+        def perguntar(temperatura, recusada=None):
+            pedidos.append(recusada)
+            return {"normal": "Sério? Vou checar a placa."} if recusada else {"normal": "Precisamos verificar.", "curta": "Vamos checar."}
+        normal, curta, recusas = escolher(falas, 0, perguntar)
+        self.assertEqual(normal, "Sério? Vou checar a placa.")
+        self.assertEqual(pedidos, [None, "«Precisamos verificar.»: perdeu a pergunta"])
+
+    def test_ponto_pode_virar_exclamacao_numa_ordem(self):
+        self.assertIsNone(aceitavel("Eu disse que chega!", "I said that's enough."))
+        self.assertIn("pontuação", aceitavel("Chega?", "That's enough."))
 
     def test_recusa_ingles_que_sobrou_mas_nao_nome_proprio(self):
         self.assertIn("inglês", aceitavel("Não me chama de louca, bro.", "Don't call me crazy, bro."))
@@ -51,27 +82,27 @@ class Escolha(unittest.TestCase):
         self.assertIn("muito intensa", pedido(CENA, 3))
 
     def test_fica_com_a_proposta_que_passa(self):
-        normal, curta, recusas = escolher(CENA, 0, lambda t: {"normal": "Você conhece esse cara?", "curta": "Conhece ele?"})
+        normal, curta, recusas = escolher(CENA, 0, lambda t, r=None: {"normal": "Você conhece esse cara?", "curta": "Conhece ele?"})
         self.assertEqual((normal, curta, recusas), ("Você conhece esse cara?", "Conhece ele?", []))
 
     def test_tenta_de_novo_quando_a_primeira_reprova(self):
         respostas = iter([{"normal": "Bem, você parece horrível e velho.", "curta": "Você tá..."},
                           {"normal": "Olha, você tá...", "curta": "Você tá..."}])
-        normal, curta, recusas = escolher(CENA, 1, lambda t: next(respostas))
+        normal, curta, recusas = escolher(CENA, 1, lambda t, r=None: next(respostas))
         self.assertEqual((normal, curta), ("Olha, você tá...", "Você tá..."))
         self.assertEqual(len(recusas), 1)
 
     def test_sem_proposta_boa_vale_o_rascunho(self):
-        normal, curta, recusas = escolher(CENA, 1, lambda t: {"normal": "You look terrible", "curta": 3})
+        normal, curta, recusas = escolher(CENA, 1, lambda t, r=None: {"normal": "You look terrible", "curta": 3})
         self.assertEqual((normal, curta), (None, None))
         self.assertEqual(len(recusas), 3)
 
     def test_fala_de_duas_palavras_fica_com_o_rascunho(self):
-        normal, curta, _ = escolher(CENA, 3, lambda t: {"normal": "Já parou. Já.", "curta": "Já."})
+        normal, curta, _ = escolher(CENA, 3, lambda t, r=None: {"normal": "Já parou. Já.", "curta": "Já."})
         self.assertIsNone(normal)
 
     def test_curta_so_vale_se_for_mais_curta(self):
-        _, curta, _ = escolher(CENA, 0, lambda t: {"normal": "Você conhece esse cara?", "curta": "Você conhece esse cara?"})
+        _, curta, _ = escolher(CENA, 0, lambda t, r=None: {"normal": "Você conhece esse cara?", "curta": "Você conhece esse cara?"})
         self.assertIsNone(curta)
 
 

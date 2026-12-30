@@ -517,6 +517,36 @@ def revisar_personagens(falas, nomes, original, identidade):
     return trocas
 
 
+def eco_de_ordem(falas, nomes):
+    """"Chega." ... "Eu disse que chega.": quem repete a própria ordem é quem a deu.
+
+    Numa fala de meio segundo a voz não basta para saber quem falou. Mas quando alguém
+    diz "I said <frase>" e a mesma frase está nas falas logo antes, com outro personagem,
+    a primeira era dele. Só mexe em fala curta ou que o Dub marcou como incerta.
+    Devolve {segment_id: nome antigo}.
+    """
+    def limpo(t):
+        return re.sub(r"[^a-z' ]", "", (t or "").lower()).strip()
+
+    trocas = {}
+    for k, b in enumerate(falas):
+        m = re.match(r"i (?:said|told you),?\s+(?:that\s+)?(.+)", limpo(b.get("source_text")))
+        if not m or not b.get("character_id"):
+            continue
+        frase = m.group(1).strip()
+        for a in reversed(falas[max(0, k - 6):k]):
+            if b["start"] - a["end"] > 10 or a.get("character_id") == b["character_id"]:
+                continue
+            dita = limpo(a.get("source_text"))
+            curta = a["end"] - a["start"] < 1. or (a.get("speaker_status") in ("unknown", "uncertain") and not a.get("reviewed"))
+            if dita and curta and (dita == frase or frase.endswith(dita) or dita.endswith(frase)):
+                trocas[a["segment_id"]] = nomes.get(a.get("character_id"), a.get("character_id"))
+                a["personagem_anterior"] = trocas[a["segment_id"]]
+                a["character_id"] = b["character_id"]
+                break
+    return trocas
+
+
 def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None, ritmo_da_voz=None):
     """Passa as falas do trecho pelo modelo de texto. Devolve o que mudou e o que foi recusado."""
     cena = [dict(nome=nomes.get(f.get("character_id"), "Alguém"), genero=generos.get(f.get("character_id")),
@@ -922,6 +952,10 @@ def rodar(a):
             trocas = revisar_personagens(falas, nomes, original, identidade)
             for i, antigo in trocas.items():
                 print(f"Personagem corrigido pela voz: {i} era de {antigo}.")
+        ecos = eco_de_ordem(falas, nomes)
+        for i, antigo in ecos.items():
+            print(f"Personagem corrigido pelo diálogo: {i} era de {antigo}.")
+        trocas.update(ecos)
         # As referências de voz saem das falas como o Dub as cortou; o roteiro, das frases inteiras.
         import copy
         falas_do_dub = copy.deepcopy(falas)
@@ -931,10 +965,17 @@ def rodar(a):
         medida = expressoes(falas, original)
         if a.modelo_texto:
             import adaptar
+            # O modelo de texto grande ocupa quase toda a memória de um computador de 8 GB:
+            # o de voz sai antes e volta depois.
+            if identidade is not None:
+                identidade = None
+                gc.collect()
             generos = {c["character_id"]: c.get("gender") for c in json_ler(projeto / "characters.json")} \
                 if (projeto / "characters.json").is_file() else {}
             adaptador = adaptar.Adaptador(a.modelo_texto, None if a.sem_cache else
-                                          (a.cache or pasta.with_name("cache-de-tomadas")) / "texto.json")
+                                          (a.cache or pasta.with_name("cache-de-tomadas")) / "texto.json",
+                                          modo=a.traducao)
+            print(f"Modelo de texto: {a.modelo_texto.name}, tradução por {'intenção' if adaptador.modo == 'intencao' else 'revisão do rascunho'}.")
             (a.cache or pasta.with_name("cache-de-tomadas")).mkdir(parents=True, exist_ok=True)
             ritmo_da_voz = {}
             if not a.sem_cache:
@@ -949,6 +990,8 @@ def rodar(a):
             mudancas, recusas_de_texto = revisar_traducao(falas, nomes, generos, medida, adaptador, a.de, a.ate, ritmo_da_voz)
             del adaptador  # libera a memória antes de carregar o modelo de voz
             gc.collect()
+            if not a.vozes_do_dub:
+                identidade = neural_onnx.NeuralOnnx(a.modelo_onnx).identidade
             print(f"Tradução revisada: {len(mudancas)} fala(s) mudaram.")
         linhas = montar_roteiro(projeto, falas, nomes, a.de, a.ate)
         if not linhas:
@@ -1026,7 +1069,7 @@ def rodar(a):
     if apertadas and not a.sem_replanejar and argumentos.get("cache"):
         # Segunda passada: agora se sabe quanto cada fala dura de verdade. As janelas são
         # refeitas com essa medida e a escolha é repetida; as tomadas voltam do cache.
-        janelas = replanejar(linhas, duracoes_medidas(pasta, relatorio))
+        janelas = replanejar(linhas, duracoes_medidas(pasta, relatorio), antes=a.antecipar)
         primeira = pasta.with_name(pasta.name + ".passada1")
         if primeira.exists():
             raise ValueError(f"A pasta {primeira} já existe. Use um nome novo.")
@@ -1069,12 +1112,17 @@ def parser():
                    help="Experimental: até quanto acelerar a fala (padrão 1.08, máximo 1.3)")
     p.add_argument("--modelo-texto", type=Path, metavar="GGUF",
                    help="Opcional: modelo de linguagem local que revisa a tradução com o contexto da cena")
+    p.add_argument("--traducao", choices=["intencao", "revisao"],
+                   help="Como o modelo de texto trabalha: traduz pela intenção da fala ou só corrige o rascunho. "
+                        "Sem escolha: intenção em modelo grande (arquivo de 4,5 GB ou mais), revisão em modelo pequeno")
     p.add_argument("--cache", type=Path, help="Pasta das tomadas guardadas (padrão: cache-de-tomadas ao lado da saída)")
     p.add_argument("--anteriores", type=Path, action="append", metavar="PASTA",
                    help="Pasta de uma rodada já feita: as tomadas escolhidas nela concorrem com as novas")
     p.add_argument("--sem-cache", action="store_true", help="Gerar todas as tomadas de novo")
     p.add_argument("--aceleracao-necessaria", type=float, default=1.15, metavar="X",
                    help="Até quanto acelerar quando nada coube no limite normal (padrão 1.15)")
+    p.add_argument("--antecipar", type=float, default=ANTES, metavar="S",
+                   help="Na segunda passada, até quantos segundos a fala pode começar antes do ator (padrão 0.2)")
     p.add_argument("--sem-replanejar", action="store_true",
                    help="Não refazer as janelas com a duração medida das falas (segunda passada)")
     p.add_argument("--sem-encurtar", action="store_true",

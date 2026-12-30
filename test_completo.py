@@ -261,6 +261,17 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((r["tomada"], r["palavras"]), ("SEG_0001_t3", 1.))
         self.assertEqual(len(self.chamadas), 3)
 
+    def test_na_fala_curta_a_tomada_entendida_ganha_da_que_cabe_mas_saiu_errada(self):
+        # Duas tomadas curtas que o reconhecedor ouviu como outra coisa e uma longa, entendida.
+        duracoes = iter([800, 1700, 800])
+        codigo, saida, _ = self.rodar("--ate", 2.5, "--tomadas", 1, "--sem-replanejar", notas=[0., 1., 0.],
+                                      tomada=lambda t: som(next(duracoes, 800)))
+        self.assertEqual(codigo, 0)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual((r["tomada"], r["palavras"]), ("SEG_0001_t2", 1.))
+        self.assertTrue(any(aviso.startswith("Não coube") for aviso in r["avisos"]))
+        self.assertNotIn("conflito", r)
+
     def test_tomada_ouvida_inteira_ganha_da_apenas_aceitavel(self):
         codigo, saida, _ = self.rodar("--de", 5, notas=[.67, 1.])
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
@@ -548,6 +559,30 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((resumo["conflitos_de_voz"], resumo["atraso_acumulado_ms"]), ({}, 0))
         self.assertIn("SEG_0001", resumo["janelas_refeitas"])
         self.assertTrue((self.raiz / "saida.passada1" / "relatorio.json").is_file())
+
+    def test_quem_repete_a_ordem_e_quem_a_deu(self):
+        falas = [dict(segment_id="A", character_id="L", start=1., end=1.4, source_text="That's enough."),
+                 dict(segment_id="B", character_id="J", start=1.5, end=3., source_text="Oh, yeah? Well, you're pretty mean."),
+                 dict(segment_id="C", character_id="P", start=3.2, end=4.5, source_text="I said that's enough.")]
+        self.assertEqual(completo.eco_de_ordem(falas, {"L": "Lucia", "P": "Policial"}), {"A": "Lucia"})
+        self.assertEqual((falas[0]["character_id"], falas[0]["personagem_anterior"]), ("P", "Lucia"))
+
+    def test_eco_nao_mexe_em_fala_longa_e_confirmada_nem_em_frase_diferente(self):
+        base = [dict(segment_id="A", character_id="L", start=1., end=2.5, source_text="That's enough."),
+                dict(segment_id="C", character_id="P", start=3.2, end=4.5, source_text="I said that's enough.")]
+        self.assertEqual(completo.eco_de_ordem([dict(f) for f in base], {}), {})
+        outra = [dict(base[0], end=1.4, source_text="Stop it."), dict(base[1])]
+        self.assertEqual(completo.eco_de_ordem(outra, {}), {})
+        mesma_pessoa = [dict(base[0], end=1.4, character_id="P"), dict(base[1])]
+        self.assertEqual(completo.eco_de_ordem(mesma_pessoa, {}), {})
+
+    def test_a_voz_recebe_estou_e_a_legenda_fica_com_to(self):
+        _, _, falas, _ = completo.ler_projeto(self.projeto)
+        falas[2]["target_text"] = "Eu tô indo embora agora."
+        self.gravar("segments.json", falas)
+        codigo, saida, _ = self.rodar("--de", 5, "--tomadas", 1)
+        self.assertEqual(self.chamadas[0]["texto"], "Eu estou indo embora agora.")
+        self.assertIn("Eu tô indo embora agora.", (saida / "dublado.pt-BR.srt").read_text(encoding="utf-8"))
 
     def test_com_descartar_a_fala_que_nao_cabe_fica_sem_dublagem(self):
         with self.assertRaises(ValueError):

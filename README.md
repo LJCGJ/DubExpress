@@ -120,6 +120,28 @@ A síntese varia, e uma rodada nova pode sair pior numa fala que estava boa. A t
 
 Antes de montar o roteiro, o programa compara a voz de cada fala com a voz típica de cada personagem (o vetor de locutor do próprio modelo de voz). A fala que soa claramente como outro personagem muda de dono: com pouca diferença se o Dub a marcou como incerta, só com muita se ele a confirmou. O relatório lista cada troca. Só vale com as vozes do vídeo.
 
+### Rodada 27: modelo de texto maior, falas curtas e dono da fala
+
+- **Dois modos de tradução.** Com um modelo grande (arquivo GGUF de 4,5 GB ou mais) o pedido é
+  traduzir pela intenção da fala (ameaça, provocação, ordem, deboche); com um modelo pequeno, só
+  corrigir o rascunho. `--traducao intencao|revisao` força um dos dois. Medido no trecho de teste:
+  o Gemma 3 12B (Q3_K_M) com o pedido por intenção deu "Qual é? Grossa e maluca!", "Calma, tava
+  brincando.", "Eu falei, chega!"; o Gemma 3 4B com o mesmo pedido inventou ("mas manja muito mal",
+  "Ele é seu?"), por isso continua no modo de revisão. O 12B precisa de uns 7 GB de memória livre e
+  leva cerca de 90 s por fala em 2 núcleos; as respostas ficam guardadas no cache.
+- **Segunda tentativa informada.** Proposta recusada volta ao modelo com o motivo ("perdeu a
+  pergunta"). Recusas novas: perder a pergunta da fala e, na versão completa, a hesitação do meio.
+  Ponto que vira exclamação passa ("Eu disse que chega!").
+- **Fala de uma ou duas palavras.** O rascunho fica; a proposta do modelo só entra como alternativa
+  mais curta. Se alguma tomada foi entendida por inteiro, só as entendidas concorrem, mesmo que
+  precisem de um pouco mais de velocidade.
+- **Palavra que a voz não diz.** "tô" sai errado em qualquer posição da frase; a voz recebe
+  "estou" e a legenda continua com "tô" (`GRAFIAS` em `dub.py`). Gerar uma frase maior e recortar
+  foi testado e não resolve esse caso.
+- **Dono da fala pelo diálogo.** "Chega." … "Eu disse que chega.": quem repete a própria ordem é
+  quem a deu. Vale para fala curta ou marcada como incerta, onde a voz sozinha não decide.
+- `--antecipar S`: até quanto a fala pode começar antes do ator na segunda passada (padrão 0,2).
+
 ### Tradução revisada com o contexto da cena (opcional)
 
 A tradução do Dub é feita fala por fala e erra o que depende do contexto: a frase partida em duas falas, o gênero de quem ouve, a parte que ficou de fora. Com `--modelo-texto ARQUIVO.gguf` (ou `.\Dublar.ps1 ... -Completo -ModeloTexto ARQUIVO.gguf`), um modelo de linguagem local revisa cada fala recebendo as três falas antes e depois, quem fala e com quem, o tempo disponível, se a fala é intensa e o rascunho do Dub. Ele devolve o rascunho corrigido e uma versão curta, que é tentada quando a fala não cabe. Para a fala cujo texto mais curto ainda tem mais sílabas do que cabem na janela, ele é chamado de novo com o número máximo de sílabas. Esse número vem da velocidade real da voz de cada personagem, medida nas tomadas guardadas (4,5 sílabas por segundo enquanto não há medida), descontando 0,3 s por pausa no meio da fala. A versão mínima corta mais e por isso é a que mais arrisca mudar o sentido: confira no relatório as falas encurtadas.

@@ -216,6 +216,19 @@ OSCILA = .25
 SEM_CONFLITO = 1.25
 
 
+# Palavras que o modelo de voz não consegue dizer como estão escritas. Em seis tomadas
+# de três frases, "tô" saiu "sou te", "tem", "de" ou sumiu; "estou" saiu certo em todas.
+# A legenda e o roteiro continuam com a forma falada; só o texto entregue à voz muda.
+GRAFIAS = [(r"\btô\b", "estou")]
+
+
+def para_a_voz(texto):
+    for de, para in GRAFIAS:
+        texto = re.sub(de, lambda m, para=para: para.capitalize() if m.group(0)[0].isupper() else para,
+                       texto, flags=re.I)
+    return texto
+
+
 # Limites experimentais da conferência de palavras, de 0 a 1.
 APROVA, COMPARA, REFAZ = .9, .75, .5
 
@@ -498,7 +511,7 @@ def executar(a):
                     if guiar:
                         guiadas.add(nome)
                     try:
-                        x = sintetizador.gerar(dito, ref_, intensidade_j, pasta/"trechos"/f"{nome}.wav",
+                        x = sintetizador.gerar(para_a_voz(dito), ref_, intensidade_j, pasta/"trechos"/f"{nome}.wav",
                                                101 + 3*k + j + 50*len(marca) + 1000*cfg,
                                                **({"estilo": guia_} if guiar else {}))
                     except ValueError as err:
@@ -541,6 +554,11 @@ def executar(a):
                             medidas.add(nome_)
                             if medir_tom(x_) > OSCILA:
                                 fracas.add(nome_)
+                # Fala curta com alguma tomada entendida por inteiro: só essas concorrem.
+                # Sem isso, a que saiu "O dirijo" ganha de "Eu dirijo" por caber sem acelerar.
+                if len(dito.split()) < JULGAVEL and minimo and any(
+                        notas.get(o[0], 0) >= limiar(APROVA, 1) for o in opcoes):
+                    minimo = APROVA
                 (c, nome, x, y, info, alertas), extras = selecionar(
                     opcoes, notas, minimo, len(dito.split()), n, g, teto, guiadas, fracas)
                 if nome in fracas:
@@ -673,7 +691,12 @@ def executar(a):
                     achou = escolher_com_folga([], reserva, n, g, necessaria), texto
                 except ValueError as err:
                     erro = erro or err
-            if not achou and conferente:
+            # Fala de uma ou duas palavras em que alguma tomada foi entendida: a tomada que o
+            # reconhecedor ouviu como outra coisa não passa na frente dela só por ser mais curta.
+            # A entendida entra pelo último recurso, um pouco mais rápida e avisada.
+            entendida = len(texto.split()) < JULGAVEL and getattr(a, "nunca_descartar", False) and any(
+                notas.get(o[0], 0) >= limiar(APROVA, len(d.split())) for o, d in todas)
+            if not achou and conferente and not entendida:
                 achou = varrer(REFAZ, a.aceleracao_maxima) or \
                     (varrer(REFAZ, necessaria) if necessaria > a.aceleracao_maxima else None)
             if achou:
@@ -692,7 +715,8 @@ def executar(a):
                     (nome_, x_), dito_ = item
                     tamanho = len(dito_.split())
                     nota = notas.get(nome_, 1.)
-                    degrau = 0 if nota >= limiar(COMPARA, tamanho) else 1 if nota >= limiar(REFAZ, tamanho) else 2
+                    degrau = 0 if nota >= limiar(APROVA, tamanho) else 1 if nota >= limiar(COMPARA, tamanho) \
+                        else 2 if nota >= limiar(REFAZ, tamanho) else 3
                     return (degrau, len(recorte(x_)))
                 (nome, x), dito = min(todas, key=ordem)
                 fala = recorte(x)

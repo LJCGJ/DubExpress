@@ -35,6 +35,8 @@ def palavras(texto):
     t = "".join(c for c in t if unicodedata.category(c) != "Mn")
     troca = {"ta": "esta", "to": "estou", "tava": "estava", "pra": "para", "pro": "para",
              "ce": "voce", "vc": "voce", "num": "nao", "tou": "estou", "tamo": "estamos", "vamo": "vamos"}
+    # O reconhecedor às vezes escreve a palavra com hífen no meio ("precisa-mos").
+    t = re.sub(r"(?<=[a-z])-(?=[a-z])", "", t)
     return [troca.get(p, p) for p in re.findall(r"[a-z0-9]+", t)]
 
 

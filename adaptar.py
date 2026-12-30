@@ -13,7 +13,45 @@ import json
 from pathlib import Path
 import re
 
-SISTEMA = """Você revisa a tradução de diálogos de jogos para dublagem em português do Brasil.
+SISTEMA = """Você adapta diálogos de jogos para dublagem em português do Brasil.
+Para cada fala você recebe a cena, a fala em inglês e um rascunho de tradução. Devolva:
+- "intencao": em duas ou três palavras, o que o personagem quer com a fala (ameaçar, provocar, dar uma ordem, debochar, acalmar, perguntar por preocupação...).
+- "normal": o que um brasileiro diria nessa situação, com essa intenção. Se o rascunho já serve, repita-o sem mudar.
+- "curta": o mesmo sentido e a mesma intenção com menos sílabas, para caber em pouco tempo.
+Regras:
+1. Traduza a intenção, não as palavras. Uma provocação continua provocação; uma ordem continua ordem, firme.
+2. Português brasileiro falado e neutro: "tá", "tô", "pra", "a gente". Sem gírias regionais e sem palavras em inglês.
+3. Não acrescente informação que não esteja na fala em inglês: nada de "beleza?", "viu?", "né?".
+4. Pergunta continua pergunta, grito continua grito. Mantenha reticências e a pontuação da emoção.
+5. Uma frase pode estar partida em duas falas seguidas. Leia as falas vizinhas para entender o sentido e traduza só a fala marcada com >>.
+6. Concorde o gênero com quem fala e com quem ouve.
+7. Palavrão em inglês vira palavrão brasileiro de mesma força.
+Responda só com JSON: {"intencao": "...", "normal": "...", "curta": "..."}
+
+Exemplos:
+Cena:
+   Guarda: You okay, sir?
+>> Homem: Yeah, I'm fine. Just tired.
+Quem fala: Homem (homem). Rascunho: "Sim, eu estou bem. Apenas cansado."
+{"intencao": "tranquilizar", "normal": "Tô bem, sim. Só cansado.", "curta": "Tô bem. Só cansado."}
+
+Cena:
+   Beto: You always ruin everything.
+>> Ana: Go on. Say one more word.
+Quem fala: Ana (mulher). Fala com: Beto (homem). Rascunho: "Continue. Diga mais uma palavra."
+{"intencao": "desafiar, ameaçar", "normal": "Vai. Fala mais uma.", "curta": "Fala mais uma."}
+
+Cena:
+   Chefe: Quiet.
+   Ana: But he started it!
+>> Chefe: I told you to be quiet.
+Quem fala: Chefe (homem). Rascunho: "Eu disse para você ficar quieto."
+{"intencao": "dar uma ordem", "normal": "Eu mandei ficar quieta!", "curta": "Mandei calar!"}"""
+
+# O modelo pequeno (4B) segue melhor um pedido modesto: corrigir o rascunho. Com o pedido
+# de traduzir pela intenção ele inventa ("mas manja muito mal", "Ele é seu?"); o de 12B
+# acerta ("Ah, é? Grossa e maluca!", "Calma, tava brincando.", "Eu dirijo.").
+SISTEMA_REVISAO = """Você revisa a tradução de diálogos de jogos para dublagem em português do Brasil.
 Para cada fala você recebe a cena, a fala em inglês e um rascunho de tradução. Devolva duas versões:
 - "normal": o rascunho corrigido. Se o rascunho já estiver certo e natural, repita-o sem mudar.
 - "curta": o mesmo sentido com menos sílabas, para caber em pouco tempo.
@@ -44,6 +82,9 @@ Cena:
 >> Ana: terrible! And also old.
 Quem fala: Ana (mulher). Fala com: Beto (homem). Rascunho: "terrível! E também velho."
 {"normal": "horrível! E velho também.", "curta": "horrível! E velho."}"""
+
+# A partir deste tamanho de arquivo o modelo recebe o pedido por intenção.
+GRANDE = 4.5e9
 
 SISTEMA_MINIMA = """Você encurta falas de dublagem em português do Brasil para caberem no tempo do ator.
 Você recebe a fala em inglês, a tradução atual e o número máximo de sílabas. Devolva a versão mais curta que ainda diz o essencial, com a mesma emoção.
@@ -196,7 +237,7 @@ def pedido(falas, k, contexto=3):
             f"Fala em inglês: \"{f['source_text'].strip()}\"\nRascunho: \"{f['target_text'].strip()}\"")
 
 
-def aceitavel(proposta, ingles, vizinhas=()):
+def aceitavel(proposta, ingles, vizinhas=(), completa=False):
     """None se a proposta serve; senão, o motivo da recusa.
 
     `vizinhas` são os rascunhos das falas ao redor: o modelo às vezes traduz a cena
@@ -212,7 +253,15 @@ def aceitavel(proposta, ingles, vizinhas=()):
         return "longa demais para a fala em inglês"
     if _frases(p) > _frases(ingles):
         return "mais frases do que a fala em inglês"
-    if _fim(p) != _fim(ingles):
+    # Ponto que vira exclamação passa: a legenda em inglês quase nunca marca a ordem ou a
+    # ameaça ("I said that's enough."), e em português ela se escreve "Eu disse que chega!".
+    # Pergunta, reticências e grito não podem sumir.
+    if "?" in ingles and "?" not in p:
+        return "perdeu a pergunta"
+    # Só na versão completa: a curta existe para largar o que não é essencial.
+    if completa and re.search(r"(?:\.\.\.|…)\s*\S", ingles) and not re.search(r"(?:\.\.\.|…)\s*\S", p):
+        return "perdeu a hesitação no meio da fala"
+    if _fim(p) != _fim(ingles) and (_fim(ingles), _fim(p)) != (".", "!"):
         return "mudou a pontuação final"
     sobra = [w for w in pal if len(w) >= 3 and w in pal_en and w not in COMUNS
              and not re.search(rf"\b{w.capitalize()}\b", ingles[1:])]  # nome próprio fica
@@ -228,7 +277,7 @@ def aceitavel(proposta, ingles, vizinhas=()):
 
 
 class Adaptador:
-    def __init__(self, modelo, guardar=None, threads=None):
+    def __init__(self, modelo, guardar=None, threads=None, modo=None):
         from llama_cpp import Llama
         import os
         self.arquivo = Path(modelo)
@@ -236,10 +285,14 @@ class Adaptador:
             raise ValueError(f"Modelo de texto ausente: {modelo}")
         self.llm = Llama(str(self.arquivo), n_ctx=4096, n_threads=threads or max(1, (os.cpu_count() or 2)),
                          verbose=False, seed=7)
+        # "intencao" ou "revisao"; sem escolha, decide o tamanho do modelo.
+        self.modo = modo or ("intencao" if self.arquivo.stat().st_size >= GRANDE else "revisao")
+        self.sistema = SISTEMA if self.modo == "intencao" else SISTEMA_REVISAO
         self.guardar = Path(guardar) if guardar else None
         self.memoria = json.loads(self.guardar.read_text(encoding="utf-8")) if self.guardar and self.guardar.is_file() else {}
 
-    def _perguntar(self, texto, temperatura, sistema=SISTEMA):
+    def _perguntar(self, texto, temperatura, sistema=None):
+        sistema = sistema or self.sistema
         chave = hashlib.sha256(f"{self.arquivo.name}\x1f{temperatura}\x1f{sistema}\x1f{texto}".encode()).hexdigest()
         if chave not in self.memoria:
             r = self.llm.create_chat_completion(
@@ -256,7 +309,12 @@ class Adaptador:
 
     def adaptar(self, falas, k):
         """Devolve (normal, curta, recusas). `normal` é None quando vale o rascunho."""
-        return escolher(falas, k, lambda t: self._perguntar(pedido(falas, k), t))
+        def perguntar(temperatura, recusada=None):
+            texto = pedido(falas, k)
+            if recusada:
+                texto += f"\nProposta recusada: {recusada}. Corrija só isso."
+            return self._perguntar(texto, temperatura)
+        return escolher(falas, k, perguntar)
 
     def minima(self, ingles, atual, maximo):
         """Devolve (texto ou None, recusas)."""
@@ -265,29 +323,45 @@ class Adaptador:
 
 
 def escolher(falas, k, perguntar):
+    """Devolve (normal, curta, recusas).
+
+    `perguntar(temperatura)` devolve a resposta do modelo; `perguntar(temperatura, recusa)`
+    repete o pedido dizendo o que foi recusado e por quê.
+    """
     f = falas[k]
     ingles, rascunho = f["source_text"].strip(), f["target_text"].strip()
     vizinhas = [falas[j]["target_text"] for j in range(max(0, k - 2), min(len(falas), k + 3)) if j != k]
     normal = curta = None
     recusas = []
-    # Até três tentativas: o modelo é mais obediente na primeira e mais variado nas seguintes.
-    for temperatura in (0., .5, .8):
-        dados = perguntar(temperatura)
+    # Até três tentativas. A segunda conta ao modelo o que foi recusado na primeira
+    # ("perdeu a pergunta"); a terceira só pede variedade.
+    recusada = None
+    for tentativa, temperatura in enumerate((0., 0., .8)):
+        if tentativa == 1 and not recusada:
+            continue
+        dados = perguntar(temperatura, recusada) if tentativa == 1 else perguntar(temperatura)
         for campo in ("normal", "curta"):
             valor = dados.get(campo)
             if not isinstance(valor, str):
                 continue
-            motivo = aceitavel(valor, ingles, vizinhas)
+            motivo = aceitavel(valor, ingles, vizinhas, completa=campo == "normal")
             if motivo:
                 recusas.append(f"{campo}: «{valor.strip()}» ({motivo})")
+                if campo == "normal" and tentativa == 0:
+                    recusada = f"«{valor.strip()}»: {motivo}"
             elif campo == "normal" and normal is None:
                 normal = valor.strip()
             elif campo == "curta" and curta is None:
                 curta = valor.strip()
         if normal is not None:
             break
-    # Em fala de uma ou duas palavras o modelo mais estraga do que conserta: fica o rascunho.
-    if len(ingles.split()) < 3 or normal == rascunho:
+    # Em fala de uma ou duas palavras o rascunho fica: o modelo erra tanto quanto acerta
+    # ("Why? Crazy?" virou "Por que não?"). A proposta dele só entra como alternativa, e só
+    # se for mais curta: é tentada quando o rascunho não cabe ("Eu tô dirigindo." → "Eu dirijo.").
+    # A "curta" dele, nessas falas, corta sentido ("Eu vou.") e não é usada.
+    if len(ingles.split()) < 3:
+        return None, (normal if normal and len(normal) < len(rascunho) - 1 else None), recusas
+    if normal == rascunho:
         normal = None
     base = normal or rascunho
     if curta is not None and (len(curta) >= len(base) - 1 or curta == rascunho):
