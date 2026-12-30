@@ -1,6 +1,6 @@
 import unittest
 
-from conferir import CORTE, nota, palavras, parecidas
+from conferir import CORTE, analisar, nota, palavras, parecidas
 
 
 class Conferir(unittest.TestCase):
@@ -28,6 +28,31 @@ class Conferir(unittest.TestCase):
 
     def test_texto_vazio_nao_reprova(self):
         self.assertEqual(nota("...", "qualquer coisa"), 1.)
+
+
+class Sentido(unittest.TestCase):
+    def test_palavra_de_sentido_trocada_nao_passa_de_074(self):
+        valor, problemas = analisar("Pior que minha avó. E ela tem catarata.", "pior que minha árvore, e ela tem catarata.")
+        self.assertEqual((valor, problemas), (.74, ["faltou: avo"]))
+
+    def test_negacao_que_some_derruba_para_rejeitada(self):
+        valor, problemas = analisar("Não vou dirigir", "Vou dirigir")
+        self.assertLess(valor, .5)
+        self.assertIn("negação mudou", problemas)
+        self.assertLess(analisar("Vou dirigir agora", "Não vou dirigir agora")[0], .5)
+
+    def test_formas_faladas_equivalentes_passam(self):
+        self.assertEqual(analisar("Está tudo bem", "Tá tudo bem")[0], 1.)
+        self.assertEqual(analisar("Você conhece ele?", "Cê conhece ele?")[0], 1.)
+
+    def test_fala_inventada_pesa_mesmo_com_o_texto_todo_la(self):
+        valor, problemas = analisar("Tudo certo aí?", "Tá doce. Tudo certo, A.")
+        self.assertLess(valor, .5)
+        self.assertTrue(problemas[0].startswith("a mais:"))
+
+    def test_palavra_leve_que_falta_so_pesa_na_media(self):
+        valor, problemas = analisar("Eu disse que chega.", "Então disse que chega.")
+        self.assertEqual((valor, problemas), (.75, []))
 
 
 if __name__ == "__main__":

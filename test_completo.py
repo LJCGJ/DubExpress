@@ -456,6 +456,47 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((r["texto"], r["tomada"]), ("Tá ótima hoje.", "A_a1_t1"))
         self.assertEqual([c["texto"] for c in self.chamadas], ["Você está muito bem hoje.", "Tá ótima hoje."])
 
+    def test_frase_partida_vira_uma_fala_so_com_a_janela_somada(self):
+        linhas = [dict(segment_id="A", character_id="J", start=1., end=1.8, source_text="Well, you're pretty...",
+                       target_text="Ah, é? Você é bem...", alternativas=["É? Você é bem..."]),
+                  dict(segment_id="B", character_id="J", start=1.9, end=3., source_text="mean! And also crazy.",
+                       target_text="Maldosa! E também louca.", alternativas=["Maldosa! E louca.", "Grossa e maluca!"]),
+                  dict(segment_id="C", character_id="L", start=3.1, end=4., source_text="Don't call me crazy.",
+                       target_text="Não me chama de louca.")]
+        self.assertEqual(completo.juntar_frases(linhas), 1)
+        self.assertEqual([l["segment_id"] for l in linhas], ["A", "C"])
+        a = linhas[0]
+        self.assertEqual((a["start"], a["end"], a["segmentos_origem"]), (1., 3., ["A", "B"]))
+        self.assertEqual(a["target_text"], "Ah, é? Você é bem... maldosa! E também louca.")
+        self.assertEqual(a["alternativas"], ["É? Você é bem... maldosa! E louca.", "É? Você é bem... grossa e maluca!"])
+
+    def test_frase_inteira_de_outro_personagem_ou_sobreposta_nao_junta(self):
+        base = [dict(segment_id="A", character_id="J", start=1., end=1.8, source_text="Well, you're pretty...", target_text="Você é..."),
+                dict(segment_id="B", character_id="J", start=1.9, end=3., source_text="mean!", target_text="má!")]
+        for mudanca in (dict(character_id="L"), dict(overlapped=True), dict(source_text="Mean!")):
+            linhas = [dict(base[0]), dict(base[1], **mudanca)]
+            self.assertEqual(completo.juntar_frases(linhas), 0)
+
+    def test_tomada_boa_de_uma_rodada_anterior_dispensa_gerar_de_novo(self):
+        # Primeira rodada: fica a t1 (aprovada). Segunda: o sintetizador só dá tomadas ruins, e a guardada continua valendo.
+        self.rodar("--de", 5, "--tomadas", 1, notas=[1.])
+        self.chamadas.clear()
+        codigo, saida, _ = self.rodar("--de", 5, "--tomadas", 1, "--sem-encurtar", notas=[1.] + [.2] * 20, saida="segunda")
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertTrue(r["tomada_de_rodada_anterior"])
+        self.assertEqual((r["tomada"], r["faixa"]), ("SEG_0003_anterior", "aprovada"))
+        self.assertEqual(self.chamadas, [])
+        self.assertIn("Tomadas aproveitadas de uma rodada anterior", (saida / "relatorio.md").read_text(encoding="utf-8"))
+
+    def test_tomada_anterior_que_deixou_de_passar_concorre_com_as_novas(self):
+        self.rodar("--de", 5, "--tomadas", 1, notas=[.95])
+        # Medida de novo, a guardada cai para 0,6 (o reconhecedor varia). A nova, com 1,0, ganha.
+        codigo, saida, _ = self.rodar("--de", 5, "--tomadas", 1, notas=[.6, 1.], saida="segunda",
+                                      tomada=lambda t: som(1100))
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual(r["tomada"], "SEG_0003_t1")
+        self.assertNotIn("tomada_de_rodada_anterior", r)
+
     def test_com_descartar_a_fala_que_nao_cabe_fica_sem_dublagem(self):
         with self.assertRaises(ValueError):
             self.rodar("--tomadas", 1, "--ate", 2.5, "--descartar", tomada=lambda t: som(2400))

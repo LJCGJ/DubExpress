@@ -34,7 +34,7 @@ def palavras(texto):
     t = unicodedata.normalize("NFD", texto.lower())
     t = "".join(c for c in t if unicodedata.category(c) != "Mn")
     troca = {"ta": "esta", "to": "estou", "tava": "estava", "pra": "para", "pro": "para",
-             "ce": "voce", "vc": "voce", "ne": "nao", "num": "nao"}
+             "ce": "voce", "vc": "voce", "num": "nao", "tou": "estou", "tamo": "estamos", "vamo": "vamos"}
     return [troca.get(p, p) for p in re.findall(r"[a-z0-9]+", t)]
 
 
@@ -51,20 +51,56 @@ def parecidas(a, b):
     return any(longa[:i] + longa[i+1:] == curta for i in range(len(longa)))
 
 
-def nota(esperado, ouvido):
-    """Fração das palavras do roteiro encontradas, em ordem, no que foi ouvido."""
+# Palavras que carregam pouco sentido: a falta de uma delas pesa só na média.
+LEVES = set("a o as os um uma uns umas de do da dos das em no na nos nas por pelo pela para com e ou que se "
+            "me te lhe nos eu tu ele ela voce voces a gente isso isto esse essa este esta ai la aqui "
+            "e ja so muito bem ne ah oh eh hein mano cara sim ta esta estou estava".split())
+# Trocar ou perder uma destas inverte o sentido.
+NEGACOES = set("nao nunca nem sem nada ninguem jamais".split())
+
+
+def analisar(esperado, ouvido):
+    """Compara o roteiro com o que foi ouvido. Devolve (nota, problemas).
+
+    A nota parte da fração das palavras do roteiro achadas, em ordem. Depois:
+    - cada palavra a mais, que não está no roteiro, pesa contra (a tomada inventou fala);
+    - faltou uma palavra de sentido ("avó" virou "árvore"): a nota não passa de 0,74;
+    - sumiu ou apareceu uma negação: a nota não passa de 0,49.
+    """
     e, o = palavras(esperado), palavras(ouvido)
     if not e:
-        return 1.
-    achadas, j = 0, 0
+        return 1., []
+    achadas, usadas, j = [], set(), 0
     for p in e:
         for k in range(j, len(o)):
             if parecidas(p, o[k]):
-                achadas, j = achadas + 1, k + 1
+                achadas.append(p)
+                usadas.add(k)
+                j = k + 1
                 break
-    # Palavras a mais também contam contra: a tomada inventou fala.
-    sobra = max(0, len(o) - len(e) - 1) / max(1, len(e))
-    return round(max(0., achadas / len(e) - .5 * sobra), 2)
+    perdidas = list(e)
+    for p in achadas:
+        perdidas.remove(p)
+    a_mais = [o[k] for k in range(len(o)) if k not in usadas]
+    # Uma palavra a mais é tolerada só no lugar de uma que faltou: é troca, não invenção.
+    inventadas = max(0, len(a_mais) - len(perdidas))
+    valor = len(achadas) / len(e) - .5 * inventadas / len(e)
+    problemas = []
+    essenciais = [p for p in perdidas if p not in LEVES and len(e) >= 3]
+    if essenciais:
+        valor = min(valor, .74)
+        problemas.append("faltou: " + ", ".join(essenciais))
+    if inventadas:
+        problemas.append("a mais: " + ", ".join(a_mais))
+    nega = lambda lista: sum(1 for p in lista if p in NEGACOES)  # noqa: E731
+    if nega(e) != nega(o):
+        valor = min(valor, .49)
+        problemas.append("negação mudou")
+    return round(max(0., valor), 2), problemas
+
+
+def nota(esperado, ouvido):
+    return analisar(esperado, ouvido)[0]
 
 
 class Conferente:

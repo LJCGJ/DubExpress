@@ -45,6 +45,20 @@ Cena:
 Quem fala: Ana (mulher). Fala com: Beto (homem). Rascunho: "terrível! E também velho."
 {"normal": "horrível! E velho também.", "curta": "horrível! E velho."}"""
 
+SISTEMA_MINIMA = """Você encurta falas de dublagem em português do Brasil para caberem no tempo do ator.
+Você recebe a fala em inglês, a tradução atual e o número máximo de sílabas. Devolva a versão mais curta que ainda diz o essencial, com a mesma emoção.
+Pode: cortar vocativos, repetições e detalhes; trocar por uma expressão mais curta de mesmo sentido; usar "tá", "tô", "pra".
+Não pode: mudar o sentido, inverter uma negação, trocar pergunta por afirmação, usar inglês, nem passar do número de sílabas.
+Responda só com JSON: {"minima": "..."}
+
+Exemplos:
+Inglês: "Really? We need to check this car's registration." Atual: "Sério? A gente precisa conferir o documento do carro." Máximo: 8 sílabas.
+{"minima": "Sério? Vou ver o documento."}
+Inglês: "Yeah, I'm fine. Just tired." Atual: "Tô bem, sim. Só cansado." Máximo: 4 sílabas.
+{"minima": "Tô bem. Cansado."}
+Inglês: "Say that again, man." Atual: "Fala isso de novo, cara." Máximo: 4 sílabas.
+{"minima": "Repete isso."}"""
+
 GENERO = {"female": "mulher", "male": "homem"}
 # Iguais ou quase nas duas línguas: não contam como inglês que sobrou.
 COMUNS = set("no ok okay a o e me se do da de um uma total final real normal animal local "
@@ -60,6 +74,34 @@ def _fim(texto):
     if t.endswith(("...", "…")):
         return "…"
     return t[-1] if t[-1:] in "?!" else "."
+
+
+def silabas(texto):
+    """Estimativa: cada grupo de vogais é uma sílaba. Serve para português e, por alto, para inglês."""
+    return max(1, len(re.findall(r"[aeiouyáéíóúâêôãõàü]+", texto.lower())))
+
+
+def pedido_minimo(ingles, atual, maximo):
+    return f'Inglês: "{ingles.strip()}" Atual: "{atual.strip()}" Máximo: {maximo} sílabas.'
+
+
+def escolher_minima(ingles, atual, maximo, perguntar):
+    """A versão que cabe no número de sílabas, ou None. Tolera uma sílaba a mais: a conta é uma estimativa."""
+    recusas = []
+    for temperatura in (0., .5, .8):
+        valor = perguntar(temperatura).get("minima")
+        if not isinstance(valor, str):
+            continue
+        valor = valor.strip()
+        motivo = aceitavel(valor, ingles)
+        if not motivo and silabas(valor) > maximo + 1:
+            motivo = f"{silabas(valor)} sílabas para {maximo}"
+        if not motivo and len(valor) >= len(atual.strip()) - 1:
+            motivo = "não ficou mais curta"
+        if not motivo:
+            return valor, recusas
+        recusas.append(f"minima: «{valor}» ({motivo})")
+    return None, recusas
 
 
 def _frases(texto):
@@ -79,14 +121,19 @@ def _feminino(adj):
     return adj[:-1] + "a"
 
 
-def corrigir_genero(texto, ouvinte):
-    """Concorda com quem ouve o adjetivo solto dirigido a ele. Devolve (texto, trocas).
+def corrigir_genero(texto, ouvinte, falante=None):
+    """Concorda o adjetivo solto com a pessoa de quem ele fala. Devolve (texto, trocas).
 
-    Só mexe quando a frase não fala de si nem de um terceiro: "E também louco.",
-    dito a uma mulher, vira "E também louca."; "Ele é louco." e "Eu tô louco." ficam.
+    Frase dirigida a quem ouve: "E também louco.", dito a uma mulher, vira "E também louca.".
+    Frase sobre si: "Não me chama de louco.", dito por uma mulher, vira "... de louca.".
+    Frase sobre um terceiro ("Ele é louco.") fica como está.
     """
-    if ouvinte not in GENERO or re.search(PRIMEIRA, texto, re.I) or re.search(TERCEIRA, texto, re.I):
+    if re.search(TERCEIRA, texto, re.I):
         return texto, []
+    alvo = falante if re.search(PRIMEIRA, texto, re.I) else ouvinte
+    if alvo not in GENERO:
+        return texto, []
+    ouvinte = alvo
     trocas = []
 
     def por(m):
@@ -124,23 +171,6 @@ def grupos(falas):
             saida.append(g)
         k = g[-1] + 1
     return saida
-
-
-def pedido_do_grupo(falas, g, contexto=3):
-    f = falas[g[0]]
-    cena = [f"{'>>' if j in g else '  '} {falas[j]['nome']}: {falas[j]['source_text'].strip()}"
-            for j in range(max(0, g[0] - contexto), min(len(falas), g[-1] + contexto + 1))]
-    quem = f["nome"] + (f" ({GENERO[f['genero']]})" if f.get("genero") in GENERO else "")
-    outro = _ouvinte(falas, g[0], g[-1])
-    com = ""
-    if outro:
-        com = f" Fala com: {outro['nome']}" + (f" ({GENERO[outro['genero']]})." if outro.get("genero") in GENERO else ".")
-    partes = "\n".join(f"Parte {n+1} ({falas[j]['end']-falas[j]['start']:.1f} s): \"{falas[j]['source_text'].strip()}\" "
-                       f"Rascunho: \"{falas[j]['target_text'].strip()}\"" for n, j in enumerate(g))
-    return (f"Cena:\n" + "\n".join(cena) + f"\n\nQuem fala: {quem}.{com}\n"
-            f"As {len(g)} falas marcadas com >> são UMA frase só, partida em {len(g)} pedaços. "
-            f"Traduza a frase inteira e devolva os {len(g)} pedaços, na ordem, cada um correspondendo ao seu pedaço em inglês.\n"
-            f"{partes}\nResponda só com JSON: {{\"partes\": [{', '.join(['\"...\"'] * len(g))}]}}")
 
 
 def _ouvinte(falas, primeiro, ultimo=None):
@@ -209,11 +239,11 @@ class Adaptador:
         self.guardar = Path(guardar) if guardar else None
         self.memoria = json.loads(self.guardar.read_text(encoding="utf-8")) if self.guardar and self.guardar.is_file() else {}
 
-    def _perguntar(self, texto, temperatura):
-        chave = hashlib.sha256(f"{self.arquivo.name}\x1f{temperatura}\x1f{SISTEMA}\x1f{texto}".encode()).hexdigest()
+    def _perguntar(self, texto, temperatura, sistema=SISTEMA):
+        chave = hashlib.sha256(f"{self.arquivo.name}\x1f{temperatura}\x1f{sistema}\x1f{texto}".encode()).hexdigest()
         if chave not in self.memoria:
             r = self.llm.create_chat_completion(
-                messages=[{"role": "system", "content": SISTEMA}, {"role": "user", "content": texto}],
+                messages=[{"role": "system", "content": sistema}, {"role": "user", "content": texto}],
                 temperature=temperatura, max_tokens=160, response_format={"type": "json_object"})
             self.memoria[chave] = r["choices"][0]["message"]["content"]
             if self.guardar:
@@ -228,24 +258,10 @@ class Adaptador:
         """Devolve (normal, curta, recusas). `normal` é None quando vale o rascunho."""
         return escolher(falas, k, lambda t: self._perguntar(pedido(falas, k), t))
 
-    def adaptar_grupo(self, falas, g):
-        """Uma frase partida em várias falas. Devolve (partes ou None, recusas)."""
-        return escolher_grupo(falas, g, lambda t: self._perguntar(pedido_do_grupo(falas, g), t))
-
-
-def escolher_grupo(falas, g, perguntar):
-    recusas = []
-    for temperatura in (0., .5, .8):
-        partes = perguntar(temperatura).get("partes")
-        if not isinstance(partes, list) or len(partes) != len(g) or not all(isinstance(p, str) for p in partes):
-            recusas.append(f"partes: resposta fora do formato ({str(partes)[:60]})")
-            continue
-        motivos = [aceitavel(p, falas[j]["source_text"]) for p, j in zip(partes, g)]
-        # Um pedaço não pode repetir o vizinho: é o modelo pondo a frase inteira num só.
-        if not any(motivos) and len({" ".join(_palavras(p)) for p in partes}) == len(partes):
-            return [p.strip() for p in partes], recusas
-        recusas.append("partes: " + " / ".join(f"«{p.strip()}»" + (f" ({m})" if m else "") for p, m in zip(partes, motivos)))
-    return None, recusas
+    def minima(self, ingles, atual, maximo):
+        """Devolve (texto ou None, recusas)."""
+        return escolher_minima(ingles, atual, maximo,
+                               lambda t: self._perguntar(pedido_minimo(ingles, atual, maximo), t, SISTEMA_MINIMA))
 
 
 def escolher(falas, k, perguntar):

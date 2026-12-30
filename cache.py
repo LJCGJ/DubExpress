@@ -5,6 +5,7 @@ guia mudaram. O resto volta do disco, idêntico: dá para experimentar uma
 correção em poucas falas sem dublar a cena inteira outra vez.
 """
 import hashlib
+import json
 from pathlib import Path
 import shutil
 
@@ -51,3 +52,64 @@ class ComCache:
 
     def __getattr__(self, nome):
         return getattr(self.sintetizador, nome)
+
+
+class Melhores:
+    """A melhor tomada já escolhida para cada fala, de uma rodada para a outra.
+
+    A síntese varia: a rodada nova pode sair pior numa fala que antes estava boa.
+    A tomada guardada volta como candidata e concorre com as novas pelas mesmas
+    regras. Vale para o mesmo personagem dizendo o mesmo texto.
+    """
+
+    def __init__(self, pasta):
+        self.pasta = Path(pasta)
+        self.pasta.mkdir(parents=True, exist_ok=True)
+        self.indice = self.pasta / "indice.json"
+        self.dados = json.loads(self.indice.read_text(encoding="utf-8")) if self.indice.is_file() else {}
+
+    @staticmethod
+    def chave(personagem, texto):
+        return hashlib.sha256(f"{personagem}\x1f{texto.strip()}".encode("utf-8")).hexdigest()[:32]
+
+    def obter(self, personagem, texto):
+        c = self.chave(personagem, texto)
+        arquivo = self.pasta / f"{c}.wav"
+        if c in self.dados and arquivo.is_file():
+            return ler(arquivo), self.dados[c]
+        return None
+
+    def guardar(self, personagem, texto, arquivo, **meta):
+        """Guarda se for a primeira ou se não for pior que a guardada. Devolve se guardou."""
+        c = self.chave(personagem, texto)
+        antiga = self.dados.get(c)
+        # Empate fica com a guardada: só entra o que for melhor, para a fala não ficar mudando.
+        if antiga and (antiga.get("palavras") or 0) >= (meta.get("palavras") or 0) and (self.pasta / f"{c}.wav").is_file():
+            return False
+        shutil.copyfile(arquivo, self.pasta / f"{c}.wav")
+        self.dados[c] = dict(meta, personagem=personagem, texto=texto.strip())
+        self.indice.write_text(json.dumps(self.dados, ensure_ascii=False, indent=1), encoding="utf-8")
+        return True
+
+    def ritmos(self, contar, minimo=3):
+        """Sílabas por segundo de cada personagem nas tomadas guardadas: a velocidade real da voz sintetizada."""
+        from motor import SR, recorte
+        medidas = {}
+        for c, meta in self.dados.items():
+            arquivo = self.pasta / f"{c}.wav"
+            if arquivo.is_file() and len(meta["texto"].split()) >= 3:
+                duracao = len(recorte(ler(arquivo))) / SR
+                if duracao > .4:
+                    medidas.setdefault(meta["personagem"], []).append(contar(meta["texto"]) / duracao)
+        return {p: float(np.median(v)) for p, v in medidas.items() if len(v) >= minimo}
+
+    def importar_rodada(self, pasta):
+        """Aproveita as tomadas escolhidas numa rodada já feita. Devolve quantas entraram."""
+        pasta, entrou = Path(pasta), 0
+        for r in json.loads((pasta / "relatorio.json").read_text(encoding="utf-8")):
+            arquivo = pasta / "trechos" / f"{r.get('tomada')}.wav"
+            if r.get("audio") and arquivo.is_file() and "passa_da_janela_s" not in r:
+                entrou += self.guardar(r["personagem"], r["texto"], arquivo, palavras=r.get("palavras"),
+                                       referencia=r.get("referencia"), guiada=bool(r.get("entonacao_guiada")),
+                                       origem=pasta.name)
+        return entrou

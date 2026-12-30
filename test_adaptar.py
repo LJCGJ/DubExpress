@@ -1,6 +1,6 @@
 import unittest
 
-from adaptar import aceitavel, corrigir_genero, escolher, escolher_grupo, grupos, pedido, pedido_do_grupo
+from adaptar import aceitavel, corrigir_genero, escolher, escolher_minima, grupos, pedido, silabas
 
 CENA = [dict(nome="Guarda", genero="male", source_text="Do you know this guy?", target_text="Esse cara?", start=0., end=1.),
         dict(nome="Ana", genero="female", source_text="Well, you look...", target_text="Bem, você parece...", start=1., end=2.),
@@ -84,24 +84,26 @@ class FrasePartida(unittest.TestCase):
         longe = [dict(CENA[1]), dict(CENA[2], start=4., end=5.)]
         self.assertEqual(grupos(longe), [])
 
-    def test_pedido_do_grupo_marca_os_pedacos_e_quem_ouve(self):
-        p = pedido_do_grupo(CENA, [1, 2])
-        self.assertIn(">> Ana: Well, you look...", p)
-        self.assertIn(">> Ana: terrible! And also old.", p)
-        self.assertIn("Fala com: Guarda (homem).", p)
-        self.assertIn('{"partes": ["...", "..."]}', p)
 
-    def test_aceita_os_pedacos_quando_todos_passam(self):
-        partes, recusas = escolher_grupo(CENA, [1, 2], lambda t: {"partes": ["Olha, você tá...", "horrível! E velho também."]})
-        self.assertEqual((partes, recusas), (["Olha, você tá...", "horrível! E velho também."], []))
+class Minima(unittest.TestCase):
+    def test_conta_silabas_por_grupo_de_vogais(self):
+        self.assertEqual([silabas(t) for t in ("Tô bem.", "Sério? Vou checar a placa.", "É.")], [2, 8, 1])
 
-    def test_recusa_numero_errado_de_pedacos_ou_pedaco_ruim(self):
-        respostas = iter([{"partes": ["Olha, você tá horrível e velho."]},
-                          {"partes": ["Olha, você tá horrível.", "E velho também."]},
-                          {"partes": ["Olha, você tá...", "horrível! E velho."]}])
-        partes, recusas = escolher_grupo(CENA, [1, 2], lambda t: next(respostas))
-        self.assertEqual(partes, ["Olha, você tá...", "horrível! E velho."])
+    def test_aceita_a_que_cabe_e_encurta(self):
+        self.assertEqual(escolher_minima("Really? We gotta run these plates.", "Sério? A gente verifica as placas.", 8,
+                                         lambda t: {"minima": "Sério? Vou checar a placa."}), ("Sério? Vou checar a placa.", []))
+
+    def test_recusa_a_que_passa_das_silabas_ou_nao_encurta(self):
+        respostas = iter([{"minima": "Sério? A gente tem que verificar todas as placas."}, {"minima": "Sério? A gente verifica as placas."},
+                          {"minima": "Sério? Vou ver a placa."}])
+        texto, recusas = escolher_minima("Really? We gotta run these plates.", "Sério? A gente verifica as placas.", 8,
+                                         lambda t: next(respostas))
+        self.assertEqual(texto, "Sério? Vou ver a placa.")
         self.assertEqual(len(recusas), 2)
+
+    def test_nao_aceita_quem_troca_pergunta_por_afirmacao(self):
+        texto, _ = escolher_minima("You good over there?", "Tudo certo aí?", 4, lambda t: {"minima": "Tá bem."})
+        self.assertIsNone(texto)
 
 
 class Genero(unittest.TestCase):
@@ -110,9 +112,15 @@ class Genero(unittest.TestCase):
                          ("Maldosa! E também louca.", ["Maldoso → maldosa", "louco → louca"]))
         self.assertEqual(corrigir_genero("Você é bem... grossa!", "male")[0], "Você é bem... grosso!")
 
-    def test_nao_mexe_quando_fala_de_si_ou_de_outra_pessoa(self):
-        for texto in ("Eu tô louco.", "Ele é louco.", "Não me chama de louca.", "Esse cara é maluco."):
-            self.assertEqual(corrigir_genero(texto, "female"), (texto, []))
+    def test_frase_sobre_si_concorda_com_quem_fala(self):
+        # Uma mulher falando com um homem: o adjetivo é dela.
+        self.assertEqual(corrigir_genero("Não me chama de louco.", "male", "female")[0], "Não me chama de louca.")
+        self.assertEqual(corrigir_genero("Eu tô louco.", "female", "male"), ("Eu tô louco.", []))
+        self.assertEqual(corrigir_genero("Eu tô cansado.", "male", None), ("Eu tô cansado.", []))
+
+    def test_nao_mexe_quando_fala_de_outra_pessoa(self):
+        for texto in ("Ele é louco.", "Esse cara é maluco.", "Ela é louca mesmo, hein."):
+            self.assertEqual(corrigir_genero(texto, "female", "male"), (texto, []))
 
     def test_sem_genero_conhecido_nao_mexe(self):
         self.assertEqual(corrigir_genero("E também louco.", None), ("E também louco.", []))

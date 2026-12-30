@@ -79,11 +79,11 @@ A referência intensa aceita falas menos parecidas com a voz típica do personag
 | Entendido | O que acontece |
 |---|---|
 | 90% ou mais | Aprovada, se couber. |
-| 75% a 89% | Só vale depois de comparada com as tomadas de outra configuração. |
+| 75% a 89% | Só vale depois de comparada com as tomadas de outra configuração. Em fala de seis palavras ou mais, não vale: a exigência é 90%. |
 | 50% a 74% | Gera novas tomadas. Só entra se nada melhor aparecer, e avisada. |
 | Abaixo de 50% | Rejeitada. Só entra se for a única coisa que existe, e avisada. |
 
-Quando a primeira leva não é aprovada, o programa tenta outras configurações de voz, sem repetir combinação: a outra referência do personagem (normal ou intensa), depois a fala do ator como guia com cada uma. São até quatro configurações por texto. Se a pronúncia sai aprovada e mesmo assim a fala não cabe, ele não insiste em outra voz: passa para o texto mais curto. Em fala de uma ou duas palavras o reconhecedor erra demais para reprovar: "aprovada" é ter ouvido tudo, e abaixo disso a nota só ordena. O relatório traz a nota e o que foi ouvido em cada tomada (`tomadas`), e a faixa da escolhida. Desligue com `--sem-conferencia`.
+Quando a primeira leva não é aprovada, o programa tenta outras configurações de voz, sem repetir combinação: a outra referência do personagem (normal ou intensa), depois a fala do ator como guia com cada uma. São até quatro configurações por texto. Se a pronúncia sai aprovada e mesmo assim a fala não cabe, ele não insiste em outra voz: passa para o texto mais curto. Em fala de uma ou duas palavras o reconhecedor erra demais para reprovar: "aprovada" é ter ouvido tudo, e abaixo disso a nota só ordena. A nota não é só a fração de palavras achadas. Cada palavra a mais, que não está no roteiro, pesa contra. Se faltou uma palavra de sentido ("avó" ouvida como "árvore"), a nota não passa de 74%. Se uma negação sumiu ou apareceu ("não vou dirigir" ouvido como "vou dirigir"), não passa de 49%. Formas faladas equivalentes contam como iguais ("está" e "tá", "você" e "cê"). O relatório traz a nota e o que foi ouvido em cada tomada (`tomadas`), e a faixa da escolhida. Desligue com `--sem-conferencia`.
 
 **Encaixe: nenhuma fala é descartada.** O programa para na primeira etapa que serve.
 
@@ -94,13 +94,21 @@ Quando a primeira leva não é aprovada, o programa tenta outras configurações
 
 Antes disso, num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha, sem começar a mais de 0,8 s de onde o ator começou. `--sem-encurtar` pula a etapa 3 e `--descartar` troca a etapa 4 pelo silêncio. As regras de encurtar não reescrevem a frase: quando elas não bastam, o conserto é revisar o texto.
 
+### Frase partida vira uma fala só
+
+Quando uma frase está partida em falas seguidas do mesmo personagem (a primeira termina em reticências ou sem pontuação, e a seguinte, colada, começa com minúscula), o programa junta as duas antes de traduzir e de sintetizar. O modelo de texto revisa a frase completa, e uma tomada só ocupa a janela somada, com a pausa no meio. O relatório lista as frases juntadas.
+
+### A melhor tomada passa de uma rodada para a outra
+
+A síntese varia, e uma rodada nova pode sair pior numa fala que estava boa. A tomada escolhida de cada fala fica guardada em `cache-de-tomadas/melhores` e volta como candidata na rodada seguinte, com a nota medida de novo. Se continua aprovada e cabe, nada é gerado para aquela fala. Uma tomada nova só toma o lugar da guardada se for melhor; empate fica com a guardada. `--anteriores PASTA` aproveita as tomadas de uma rodada feita antes deste recurso existir. A comparação é pela nota do reconhecedor: ele pode preferir uma tomada que, ao ouvido, é a pior das duas.
+
 ### Quem fala: correção pela voz
 
 Antes de montar o roteiro, o programa compara a voz de cada fala com a voz típica de cada personagem (o vetor de locutor do próprio modelo de voz). A fala que soa claramente como outro personagem muda de dono: com pouca diferença se o Dub a marcou como incerta, só com muita se ele a confirmou. O relatório lista cada troca. Só vale com as vozes do vídeo.
 
 ### Tradução revisada com o contexto da cena (opcional)
 
-A tradução do Dub é feita fala por fala e erra o que depende do contexto: a frase partida em duas falas, o gênero de quem ouve, a parte que ficou de fora. Com `--modelo-texto ARQUIVO.gguf` (ou `.\Dublar.ps1 ... -Completo -ModeloTexto ARQUIVO.gguf`), um modelo de linguagem local revisa cada fala recebendo as três falas antes e depois, quem fala e com quem, o tempo disponível, se a fala é intensa e o rascunho do Dub. Ele devolve o rascunho corrigido e uma versão curta, que é tentada quando a fala não cabe.
+A tradução do Dub é feita fala por fala e erra o que depende do contexto: a frase partida em duas falas, o gênero de quem ouve, a parte que ficou de fora. Com `--modelo-texto ARQUIVO.gguf` (ou `.\Dublar.ps1 ... -Completo -ModeloTexto ARQUIVO.gguf`), um modelo de linguagem local revisa cada fala recebendo as três falas antes e depois, quem fala e com quem, o tempo disponível, se a fala é intensa e o rascunho do Dub. Ele devolve o rascunho corrigido e uma versão curta, que é tentada quando a fala não cabe. Para a fala cujo texto mais curto ainda tem mais sílabas do que cabem na janela, ele é chamado de novo com o número máximo de sílabas. Esse número vem da velocidade real da voz de cada personagem, medida nas tomadas guardadas (4,5 sílabas por segundo enquanto não há medida), descontando 0,3 s por pausa no meio da fala. A versão mínima corta mais e por isso é a que mais arrisca mudar o sentido: confira no relatório as falas encurtadas.
 
 ~~~powershell
 & $py -m pip install -r requirements-texto.txt

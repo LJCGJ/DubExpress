@@ -46,6 +46,10 @@ MODELO = {
 }
 # Quanto a janela de uma fala pode avançar sobre o silêncio que vem depois dela.
 FOLGA = .3
+# Sílabas por segundo da voz sintetizada, enquanto não há tomadas do personagem para medir.
+RITMO = 4.5
+# Quanto dura, em segundos, uma pausa entre frases dentro da mesma fala.
+PAUSA = .3
 # Distância mínima até a fala seguinte.
 RESPIRO = .08
 # Uma referência de voz precisa de 1 a 15 s. Perto de 8 s o timbre fica estável.
@@ -117,6 +121,52 @@ def cache_da_fala(projeto, fala):
     return p if re.fullmatch(r"[\w-]+", h) and not fala.get("pending_audio") and p.is_file() else None
 
 
+def juntar_frases(linhas):
+    """A frase partida em falas seguidas do mesmo personagem vira uma fala só.
+
+    Uma tomada inteira aproveita a janela somada e mantém a pausa expressiva, em
+    vez de duas tomadas espremidas que se atropelam. Devolve quantas falas sumiram.
+    """
+    import adaptar
+    cena = [dict(nome=l.get("character_id"), source_text=l.get("source_text") or "", start=l["start"], end=l["end"])
+            for l in linhas]
+    sumiram = 0
+    for g in reversed(adaptar.grupos(cena)):
+        partes = [linhas[k] for k in g]
+        if any(p.get("overlapped") or not p.get("target_text") for p in partes):
+            continue
+
+        def emendar(textos):
+            saida = textos[0]
+            for p, t in zip(partes[1:], textos[1:]):
+                # O pedaço seguinte continua a frase: minúscula, como no original.
+                fim = saida.rstrip()
+                acabou = fim.endswith(("!", "?")) or (fim.endswith(".") and not fim.endswith("..."))
+                if (p.get("source_text") or "")[:1].islower() and not acabou:
+                    t = t[:1].lower() + t[1:]
+                saida += " " + t
+            return saida
+
+        cabeca = partes[0]
+        n = max(len(p.get("alternativas") or []) for p in partes)
+        alternativas = [emendar([(p.get("alternativas") or [p["target_text"]])[min(i, len(p.get("alternativas") or [0]) - 1)]
+                                 for p in partes]) for i in range(n)]
+        if any(p.get("texto_do_dub") for p in partes):
+            cabeca["texto_do_dub"] = " ".join(p.get("texto_do_dub") or p["target_text"] for p in partes)
+        cabeca.update(target_text=emendar([p["target_text"] for p in partes]),
+                      source_text=" ".join((p.get("source_text") or "").strip() for p in partes),
+                      end=partes[-1]["end"], segmentos_origem=[p["segment_id"] for p in partes])
+        if alternativas:
+            cabeca["alternativas"] = [v for v in dict.fromkeys(alternativas) if v != cabeca["target_text"]]
+        # A voz do Dub existe só para cada pedaço, não para a frase inteira.
+        cabeca.pop("audio_reserva", None)
+        if cabeca.pop("audio_hash", None) is not None:
+            cabeca["pending_audio"] = True
+        del linhas[g[1]:g[-1] + 1]
+        sumiram += len(g) - 1
+    return sumiram
+
+
 def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
     """As falas do Dub no formato do DubExpress, com a janela esticada sobre o silêncio."""
     linhas = []
@@ -130,7 +180,7 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
                      start=float(f["start"]), end=float(f["end"]),
                      source_text=f.get("source_text", ""), target_text=f["target_text"].strip(),
                      estilo="auto", semitons="auto")
-        for chave in ("alternativas", "texto_do_dub", "personagem_anterior", "revisao"):
+        for chave in ("alternativas", "texto_do_dub", "personagem_anterior", "revisao", "segmentos_origem"):
             if f.get(chave):
                 linha[chave] = f[chave]
         if f.get("overlapped"):
@@ -349,12 +399,17 @@ def revisar_personagens(falas, nomes, original, identidade):
     return trocas
 
 
-def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None):
+def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None, ritmo_da_voz=None):
     """Passa as falas do trecho pelo modelo de texto. Devolve o que mudou e o que foi recusado."""
     cena = [dict(nome=nomes.get(f.get("character_id"), "Alguém"), genero=generos.get(f.get("character_id")),
                  source_text=f.get("source_text") or "", target_text=(f.get("target_text") or "").strip(),
                  start=f["start"], end=f["end"], expressao=medida.get(f["segment_id"], 0)) for f in falas]
-    mudancas, recusas, em_grupo = {}, {}, set()
+    mudancas, recusas = {}, {}
+    import adaptar
+    # Quantas sílabas por segundo a voz sintetizada de cada personagem fala de verdade, medido
+    # nas tomadas de rodadas anteriores. Sem medida, um valor cauteloso: prometer menos
+    # sílabas do que cabem custa pouco; prometer mais faz a fala não caber.
+    ritmo = {c: (ritmo_da_voz or {}).get(nomes.get(c, c), RITMO) for c in {f.get("character_id") for f in falas}}
 
     def fora(f):
         return (de is not None and f["end"] <= de) or (ate is not None and f["start"] >= ate)
@@ -367,34 +422,40 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
             mudancas[f["segment_id"]] = (f["texto_do_dub"], novo)
             f["revisao"] = origem
 
-    import adaptar
-    # Primeiro as frases partidas em várias falas: são traduzidas inteiras e redistribuídas.
-    for g in adaptar.grupos(cena):
-        if any(fora(falas[k]) or not cena[k]["target_text"] for k in g):
-            continue
-        partes, recusadas = adaptador.adaptar_grupo(cena, g)
-        if recusadas:
-            recusas[falas[g[0]]["segment_id"]] = recusadas
-        if partes:
-            for k, parte in zip(g, partes):
-                aplicar(k, parte, "frase inteira")
-            em_grupo.update(g)
     for k, f in enumerate(falas):
         if fora(f) or not cena[k]["source_text"].strip() or not cena[k]["target_text"] or f.get("kind") == "singing":
             continue
-        if k not in em_grupo:
-            normal, curta, recusadas = adaptador.adaptar(cena, k)
-            if recusadas:
-                recusas.setdefault(f["segment_id"], []).extend(recusadas)
-            aplicar(k, normal, "contexto")
-            if curta:
-                f["alternativas"] = [curta]
-        # Por último, a concordância com quem ouve, que o modelo pequeno erra.
-        ouvinte = adaptar._ouvinte(cena, k)
-        certo, trocas = adaptar.corrigir_genero(cena[k]["target_text"], (ouvinte or {}).get("genero"))
+        normal, curta, recusadas = adaptador.adaptar(cena, k)
+        if recusadas:
+            recusas.setdefault(f["segment_id"], []).extend(recusadas)
+        aplicar(k, normal, "contexto")
+        if curta:
+            f["alternativas"] = [curta]
+        # Por último, a concordância de gênero, que o modelo pequeno erra: com quem
+        # ouve, no adjetivo dirigido a ele; com quem fala, na frase sobre si.
+        generos = ((adaptar._ouvinte(cena, k) or {}).get("genero"), cena[k].get("genero"))
+        certo, trocas = adaptar.corrigir_genero(cena[k]["target_text"], *generos)
         if trocas:
             aplicar(k, certo, (f.get("revisao") + " + " if f.get("revisao") else "") + "gênero: " + ", ".join(trocas))
-            f["alternativas"] = [adaptar.corrigir_genero(v, ouvinte.get("genero"))[0] for v in f.get("alternativas", [])]
+        if f.get("alternativas"):
+            f["alternativas"] = [adaptar.corrigir_genero(v, *generos)[0] for v in f["alternativas"]]
+        # Terceira alternativa, só para quem precisa: o texto mais curto até aqui ainda
+        # tem mais sílabas do que cabem na janela, na velocidade natural do personagem.
+        if hasattr(adaptador, "minima"):
+            proxima = falas[k + 1]["start"] if k + 1 < len(falas) else f["end"] + FOLGA
+            janela = max(.3, min(proxima - RESPIRO, f["end"] + FOLGA) - f["start"])
+            menor = (f.get("alternativas") or [cena[k]["target_text"]])[-1]
+            # Cada pausa no meio da fala (fim de frase, reticências) gasta tempo sem dizer sílaba.
+            pausas = len(re.findall(r"[.!?…]+\s+\S", menor))
+            cabem = max(2, round(max(.3, janela - PAUSA * pausas) * ritmo.get(f.get("character_id"), RITMO)))
+            if adaptar.silabas(menor) > cabem:
+                minima, recusadas = adaptador.minima(cena[k]["source_text"], menor, cabem)
+                if recusadas:
+                    recusas.setdefault(f["segment_id"], []).extend(recusadas)
+                if minima:
+                    minima = adaptar.corrigir_genero(minima, *generos)[0]
+                    f["alternativas"] = [*f.get("alternativas", []), minima]
+                    f["silabas_que_cabem"] = cabem
         print(f"  texto {k+1}/{len(falas)}", end="\r", flush=True)
     return mudancas, recusas
 
@@ -576,6 +637,9 @@ def resumo(relatorio, avisos_voz):
         conflitos=[r["id"] for r in falas if r.get("conflito")],
         faixas={f: sum(1 for r in falas if r.get("faixa") == f) for f in ("aprovada", "comparada", "mediana", "rejeitada")},
         tomadas_geradas=sum(len(r.get("tomadas", {})) for r in relatorio),
+        de_rodada_anterior=[r["id"] for r in falas if r.get("tomada_de_rodada_anterior")],
+        entendimento_medio=round(float(np.mean([r["palavras"] for r in falas if r.get("palavras") is not None] or [1.])), 3),
+        entendidas_por_inteiro=sum(1 for r in falas if (r.get("palavras") or 0) >= .99),
         avisos_de_voz=avisos_voz)
 
 
@@ -602,6 +666,12 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
     texto += tabela("Personagens corrigidos pela voz", ["Tempo", "Fala", "Era de", "Passou para", "Texto"],
                     [(hora(r["inicio"]), r["id"], por_id[r["id"]]["personagem_anterior"], r["personagem"], r["texto"])
                      for r in relatorio if por_id.get(r["id"], {}).get("personagem_anterior")], "Nenhum.")
+    texto += tabela("Frases que estavam partidas e foram dubladas inteiras", ["Tempo", "Falas", "Texto"],
+                    [(hora(r["inicio"]), " + ".join(por_id[r["id"]]["segmentos_origem"]), r["texto"])
+                     for r in relatorio if por_id.get(r["id"], {}).get("segmentos_origem")], "Nenhuma.")
+    texto += tabela("Tomadas aproveitadas de uma rodada anterior", ["Tempo", "Fala", "Texto", "Entendido"],
+                    [(hora(r["inicio"]), r["id"], r["texto"], f"{round(100 * r.get('palavras', 1))}%")
+                     for r in falas if r.get("tomada_de_rodada_anterior")], "Nenhuma.")
     texto += tabela("Tradução revisada pelo modelo de texto", ["Tempo", "Fala", "Inglês", "Tradução do Dub", "Revisada", "Como"],
                     [(hora(r["inicio"]), r["id"], por_id[r["id"]].get("source_text", ""), por_id[r["id"]]["texto_do_dub"],
                       por_id[r["id"]]["target_text"], por_id[r["id"]].get("revisao", ""))
@@ -716,6 +786,12 @@ def rodar(a):
             trocas = revisar_personagens(falas, nomes, original, identidade)
             for i, antigo in trocas.items():
                 print(f"Personagem corrigido pela voz: {i} era de {antigo}.")
+        # As referências de voz saem das falas como o Dub as cortou; o roteiro, das frases inteiras.
+        import copy
+        falas_do_dub = copy.deepcopy(falas)
+        juntadas = juntar_frases(falas)
+        if juntadas:
+            print(f"Frases partidas juntadas: {juntadas} fala(s) a menos.")
         medida = expressoes(falas, original)
         if a.modelo_texto:
             import adaptar
@@ -724,7 +800,17 @@ def rodar(a):
             adaptador = adaptar.Adaptador(a.modelo_texto, None if a.sem_cache else
                                           (a.cache or pasta.with_name("cache-de-tomadas")) / "texto.json")
             (a.cache or pasta.with_name("cache-de-tomadas")).mkdir(parents=True, exist_ok=True)
-            mudancas, recusas_de_texto = revisar_traducao(falas, nomes, generos, medida, adaptador, a.de, a.ate)
+            ritmo_da_voz = {}
+            if not a.sem_cache:
+                from cache import Melhores
+                guardadas_ = Melhores((a.cache or pasta.with_name("cache-de-tomadas")) / "melhores")
+                for rodada in a.anteriores or []:
+                    guardadas_.importar_rodada(rodada)
+                ritmo_da_voz = guardadas_.ritmos(adaptar.silabas)
+                if ritmo_da_voz:
+                    print("Ritmo medido da voz (sílabas/s): " +
+                          ", ".join(f"{p} {v:.1f}" for p, v in sorted(ritmo_da_voz.items())))
+            mudancas, recusas_de_texto = revisar_traducao(falas, nomes, generos, medida, adaptador, a.de, a.ate, ritmo_da_voz)
             del adaptador  # libera a memória antes de carregar o modelo de voz
             print(f"Tradução revisada: {len(mudancas)} fala(s) mudaram.")
         linhas = montar_roteiro(projeto, falas, nomes, a.de, a.ate)
@@ -732,12 +818,12 @@ def rodar(a):
             raise ValueError("Nenhuma fala para dublar nesse trecho.")
         preparo.mkdir(parents=True)
         # A voz de cada personagem sai de todas as falas dele, não só do trecho pedido.
-        todas = montar_roteiro(projeto, falas, nomes)
+        todas = montar_roteiro(projeto, falas_do_dub, nomes)
         mapa, avisos_voz = montar_referencias(todas, preparo / "vozes")
         if not a.vozes_do_dub:
             # Padrão, como na V4: a voz clonada é a do próprio personagem no vídeo.
             mapa, extras, recusadas = referencias_originais(
-                falas, nomes, original, preparo / "vozes", mapa, identidade, medida)
+                falas_do_dub, nomes, original, preparo / "vozes", mapa, identidade, expressoes(falas_do_dub, original))
             avisos_voz = extras
             for l in linhas:
                 # Com a voz clonada, a voz do Dub não entra de reserva: trocaria de voz no meio da cena.
@@ -776,13 +862,18 @@ def rodar(a):
         vozes, avisos_voz = a.vozes.resolve(), []
     if not modelo_pronto(a.modelo_onnx):
         raise ValueError(f"Modelo de voz ausente em {a.modelo_onnx}. Rode: python completo.py --baixar-modelo")
+    guardadas = None if a.sem_cache else (a.cache or pasta.with_name("cache-de-tomadas")) / "melhores"
+    if guardadas and a.anteriores:
+        from cache import Melhores
+        for rodada in a.anteriores:
+            print(f"Aproveitadas de {rodada.name}: {Melhores(guardadas).importar_rodada(rodada)} tomada(s).")
     codigo = executar(SimpleNamespace(
         fonte=a.roteiro, saida=pasta, neural=True, roteiro=False, wavs=None, limite=None,
         video=None, guia=guia, vozes=vozes, autorizo_vozes=True, tomadas=a.tomadas,
         ajustar_timbre=timbre_disponivel(a), modelo_onnx=a.modelo_onnx, device="cpu",
         entonacao=a.entonacao or not (a.sem_entonacao or a.vozes_do_dub), aceleracao_maxima=a.aceleracao_maxima,
         cache=None if a.sem_cache else (a.cache or pasta.with_name("cache-de-tomadas")),
-        aceleracao_necessaria=max(a.aceleracao_maxima, a.aceleracao_necessaria),
+        aceleracao_necessaria=max(a.aceleracao_maxima, a.aceleracao_necessaria), melhores=guardadas,
         conferir=conferencia(a), encurtar=not a.sem_encurtar, nunca_descartar=not a.descartar))
     relatorio = json_ler(pasta / "relatorio.json")
     linhas = json_ler(pasta / "roteiro.json")
@@ -817,6 +908,8 @@ def parser():
     p.add_argument("--modelo-texto", type=Path, metavar="GGUF",
                    help="Opcional: modelo de linguagem local que revisa a tradução com o contexto da cena")
     p.add_argument("--cache", type=Path, help="Pasta das tomadas guardadas (padrão: cache-de-tomadas ao lado da saída)")
+    p.add_argument("--anteriores", type=Path, action="append", metavar="PASTA",
+                   help="Pasta de uma rodada já feita: as tomadas escolhidas nela concorrem com as novas")
     p.add_argument("--sem-cache", action="store_true", help="Gerar todas as tomadas de novo")
     p.add_argument("--aceleracao-necessaria", type=float, default=1.15, metavar="X",
                    help="Até quanto acelerar quando nada coube no limite normal (padrão 1.15)")

@@ -219,34 +219,43 @@ SEM_CONFLITO = 1.25
 APROVA, COMPARA, REFAZ = .9, .75, .5
 
 
-def limiar(minimo, julgavel):
-    """Em fala de uma ou duas palavras o reconhecedor erra demais para reprovar.
+# A partir de quantas palavras a frase é julgada pelo reconhecedor, e a partir de quantas é "longa".
+JULGAVEL, LONGA = 3, 6
 
-    Ali "aprovada" é ter ouvido tudo; abaixo disso a nota só ordena as tomadas.
+
+def limiar(minimo, palavras):
+    """A nota mínima de cada degrau, conforme o tamanho da fala (em palavras).
+
+    Uma ou duas palavras: o reconhecedor erra demais para reprovar. "Aprovada" é
+    ter ouvido tudo; abaixo disso a nota só ordena as tomadas.
+    Seis ou mais: uma palavra trocada some na média ("avó" por "árvore" ainda dá
+    88%), então a faixa de comparação exige os mesmos 90% da aprovação.
     """
-    if julgavel:
-        return minimo
-    return {APROVA: .99, COMPARA: .5}.get(minimo, 0.)
+    if palavras < JULGAVEL:
+        return {APROVA: .99, COMPARA: .5}.get(minimo, 0.)
+    if palavras >= LONGA and minimo == COMPARA:
+        return APROVA
+    return minimo
 
 
-def faixa(nota, julgavel=True):
-    if not julgavel:
+def faixa(nota, palavras=JULGAVEL):
+    if palavras < JULGAVEL:
         # Fala curta: ou o reconhecedor ouviu tudo, ou fica para revisar.
-        return "aprovada" if nota >= limiar(APROVA, False) else "mediana"
+        return "aprovada" if nota >= limiar(APROVA, palavras) else "mediana"
     for nome, minimo in (("aprovada", APROVA), ("comparada", COMPARA), ("mediana", REFAZ)):
-        if nota >= minimo:
+        if nota >= limiar(minimo, palavras):
             return nome
     return "rejeitada"
 
 
-def selecionar(opcoes, notas, minimo, julgavel, n, guia, teto, preferidas=(), fracas=()):
+def selecionar(opcoes, notas, minimo, palavras, n, guia, teto, preferidas=(), fracas=()):
     """Entre as tomadas com a pronúncia pedida, a que melhor encaixa.
 
     A vez é, nesta ordem, das que seguem a fala do ator, das de tom firme e das
     demais; e primeiro terminando junto com a boca, depois usando o silêncio.
     Sem notas (sem conferência), todas concorrem.
     """
-    corte = limiar(minimo, julgavel)
+    corte = limiar(minimo, palavras)
     candidatas = [o for o in opcoes if notas.get(o[0], 1.) >= corte] if notas else list(opcoes)
     if not candidatas:
         raise ValueError("Nenhuma tomada com a pronúncia pedida.")
@@ -344,6 +353,10 @@ def executar(a):
     if a.neural and getattr(a, "cache", None):
         from cache import ComCache
         sintetizador = ComCache(sintetizador, a.cache, "onnx" if a.modelo_onnx else "torch")
+    melhores = None
+    if a.neural and getattr(a, "melhores", None):
+        from cache import Melhores
+        melhores = Melhores(a.melhores)
     conferente = None
     if getattr(a, "conferir", None):
         if not a.neural:
@@ -518,7 +531,7 @@ def executar(a):
                             if medir_tom(x_) > OSCILA:
                                 fracas.add(nome_)
                 (c, nome, x, y, info, alertas), extras = selecionar(
-                    opcoes, notas, minimo, len(dito.split()) >= 3, n, g, teto, guiadas, fracas)
+                    opcoes, notas, minimo, len(dito.split()), n, g, teto, guiadas, fracas)
                 if nome in fracas:
                     extras = extras + ["Tom instável nesta tomada. Ouça no painel."]
                 return (c, nome, x, y, info, alertas), extras
@@ -549,8 +562,31 @@ def executar(a):
                         erro = erro or err
                     break
                 opcoes = []
+                guardada = melhores.obter(r["personagem"], dito) if melhores else None
+                if guardada:
+                    # A escolhida numa rodada anterior concorre com as novas, com a nota medida de novo.
+                    nome_ = f"{i}{marca}_anterior"
+                    salvar(pasta/"trechos"/f"{nome_}.wav", guardada[0])
+                    opcoes.append((nome_, guardada[0]))
+                    todas.append((opcoes[-1], dito))
+                    detalhes[nome_] = dict(texto=dito, referencia=guardada[1].get("referencia"),
+                                           guiada=bool(guardada[1].get("guiada")), anterior=True)
+                    expressoes[nome_] = ex
+                    if guardada[1].get("guiada"):
+                        guiadas.add(nome_)
+                    if conferente:
+                        notas[nome_], ouvidos[nome_] = conferente.conferir(guardada[0], dito)
+                        detalhes[nome_].update(palavras=notas[nome_], ouvido=ouvidos[nome_])
+                        try:
+                            # Continua aprovada e cabe: não precisa gerar nada.
+                            achou = decidir(opcoes, dito, APROVA, a.aceleracao_maxima), dito
+                        except ValueError:
+                            pass
+                novas_ate = len(opcoes)
                 for cfg in range(len(configuracoes)):
-                    novas = gravar(dito, marca, cfg, len(opcoes) + 1)
+                    if achou:
+                        break
+                    novas = gravar(dito, marca, cfg, len(opcoes) - novas_ate + 1)
                     opcoes += novas
                     todas += [(o, dito) for o in novas]
                     if not conferente:
@@ -562,8 +598,7 @@ def executar(a):
                         erro = erro or err
                     # A pronúncia saiu aprovada e mesmo assim não coube: outra referência
                     # não muda isso; o que resolve é o texto mais curto.
-                    julgavel = len(dito.split()) >= 3
-                    if opcoes and max(notas[o[0]] for o in opcoes) >= limiar(APROVA, julgavel):
+                    if opcoes and max(notas[o[0]] for o in opcoes) >= limiar(APROVA, len(dito.split())):
                         break
                     # "Comparar com outras tomadas": só vale a nota média depois de outra configuração.
                     if cfg >= 1:
@@ -619,9 +654,9 @@ def executar(a):
                 # depois a mais curta. Entra começando com o ator e seguindo além da janela.
                 def ordem(item):
                     (nome_, x_), dito_ = item
-                    julgavel = len(dito_.split()) >= 3
+                    tamanho = len(dito_.split())
                     nota = notas.get(nome_, 1.)
-                    degrau = 0 if nota >= limiar(COMPARA, julgavel) else 1 if nota >= limiar(REFAZ, julgavel) else 2
+                    degrau = 0 if nota >= limiar(COMPARA, tamanho) else 1 if nota >= limiar(REFAZ, tamanho) else 2
                     return (degrau, len(recorte(x_)))
                 (nome, x), dito = min(todas, key=ordem)
                 fala = recorte(x)
@@ -646,7 +681,7 @@ def executar(a):
                 if invade > 0:
                     extras.append(f"Conflito: entra {invade:.2f} s na fala seguinte. Revise o texto.".replace(".", ",", 1))
                     r["conflito"] = True
-                if nome in notas and notas[nome] < limiar(COMPARA, len(dito.split()) >= 3):
+                if nome in notas and notas[nome] < limiar(COMPARA, len(dito.split())):
                     extras.append(DUVIDA)
                 if dito != texto:
                     r.update(texto_original=texto, texto=dito)
@@ -656,8 +691,14 @@ def executar(a):
                 r["configuracoes_tentadas"] = len({(d["referencia"], d["guiada"]) for d in detalhes.values()})
             if nome in detalhes:
                 r["referencia"] = detalhes[nome]["referencia"]
+                if detalhes[nome].get("anterior"):
+                    r["tomada_de_rodada_anterior"] = True
+                elif melhores and "passa_da_janela_s" not in info:
+                    melhores.guardar(r["personagem"], r["texto"], pasta/"trechos"/f"{nome}.wav",
+                                     palavras=notas.get(nome), referencia=detalhes[nome]["referencia"],
+                                     guiada=detalhes[nome]["guiada"], origem=pasta.name)
             if nome in notas:
-                r["faixa"] = faixa(notas[nome], len(r["texto"].split()) >= 3)
+                r["faixa"] = faixa(notas[nome], len(r["texto"].split()))
             if a.neural:
                 avisos.append("Confira pronúncia, palavras e interpretação")
             if nome in guiadas:
@@ -763,6 +804,8 @@ def parser():
                    help="Guarda as tomadas e reaproveita as que não mudaram na rodada seguinte")
     p.add_argument("--aceleracao-necessaria", type=float, metavar="X",
                    help="Segundo limite de velocidade, usado só quando nada coube no primeiro (ex.: 1.15)")
+    p.add_argument("--melhores", type=Path, metavar="PASTA",
+                   help="Guarda a tomada escolhida de cada fala e a põe para concorrer na rodada seguinte")
     p.add_argument("--encurtar", action="store_true",
                    help="Se a fala não couber, tentar versões mais curtas do texto")
     p.add_argument("--nunca-descartar", action="store_true",
