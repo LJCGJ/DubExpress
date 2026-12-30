@@ -75,6 +75,37 @@ def recorte(x):
     return x[b[0][0]:b[-1][1]]
 
 
+def compactar(x, maximo=.22):
+    """Encurta as pausas internas maiores que `maximo` segundos. Devolve (áudio, segundos tirados).
+
+    O sintetizador às vezes para meio segundo entre duas frases curtas. A pausa
+    continua lá, com a interpretação, só que do tamanho de uma respiração.
+    """
+    b = blocos(x, pausa=10)
+    if len(b) < 2:
+        return x, 0.
+    teto, partes, tirado = round(maximo * SR), [x[:b[0][1]]], 0
+    for (_, fim), (ini, fim_seguinte) in zip(b, b[1:]):
+        pausa = ini - fim
+        if pausa > teto:
+            corte = pausa - teto
+            # Tira do meio do silêncio, com uma emenda curta para não estalar.
+            meio = fim + pausa // 2
+            antes, depois = x[fim:meio - corte // 2], x[meio + (corte - corte // 2):ini]
+            n = min(240, len(antes), len(depois))
+            if n:
+                rampa = np.linspace(0, 1, n, dtype="f")
+                antes = np.r_[antes[:-n], antes[-n:] * (1 - rampa) + depois[:n] * rampa]
+                depois = depois[n:]
+            partes += [antes, depois]
+            tirado += corte + n
+        else:
+            partes.append(x[fim:ini])
+        partes.append(x[ini:fim_seguinte])
+    partes.append(x[b[-1][1]:])
+    return np.concatenate(partes).astype("f"), tirado / SR
+
+
 def intensidade(x):
     """Controla variação expressiva, sem atribuir uma emoção pelo volume."""
     r = envelope(x)

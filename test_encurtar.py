@@ -1,6 +1,6 @@
 import unittest
 
-from encurtar import versoes
+from encurtar import corrigir, versoes
 
 
 class Encurtar(unittest.TestCase):
@@ -28,6 +28,16 @@ class Encurtar(unittest.TestCase):
 
     def test_nunca_sobra_fala_vazia(self):
         self.assertEqual(versoes("Sim, cara."), ["Sim."])
+
+
+class Corrigir(unittest.TestCase):
+    def test_tudo_bem_depois_de_estar_na_primeira_pessoa_perde_o_tudo(self):
+        self.assertEqual(corrigir("Sim, tô tudo bem."), "Sim, tô bem.")
+        self.assertEqual(corrigir("Estamos tudo bem."), "Estamos bem.")
+
+    def test_tudo_bem_com_tudo_de_sujeito_fica(self):
+        for texto in ("Tudo bem?", "Tá tudo bem?", "Está tudo bem aí?", "Tudo bem, vamos."):
+            self.assertEqual(corrigir(texto), texto)
 
 
 if __name__ == "__main__":

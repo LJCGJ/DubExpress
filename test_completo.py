@@ -172,7 +172,7 @@ class ProjetoFalso(unittest.TestCase):
     def test_fala_um_pouco_longa_acelera_para_terminar_com_a_boca(self):
         # 1,15 s de fala para 1 s de voz original: acelera a 1,15× e termina junto com o ator,
         # em vez de avançar sobre o silêncio em velocidade normal.
-        codigo, saida, _ = self.rodar("--tomadas", 1, "--aceleracao-maxima", 1.2, tomada=lambda t: som(1150))
+        codigo, saida, _ = self.rodar("--sem-replanejar", "--tomadas", 1, "--aceleracao-maxima", 1.2, tomada=lambda t: som(1150))
         self.assertEqual(codigo, 0)
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))
         self.assertFalse(any("Usa o silêncio" in a for x in r for a in x["avisos"]))
@@ -227,7 +227,7 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((r["tomada"], r["configuracoes_tentadas"]), ("SEG_0003_t1", 1))
 
     def test_se_todas_erram_o_texto_entra_a_voz_do_dub(self):
-        codigo, saida, _ = self.rodar("--de", 5, "--vozes-do-dub", "--aceleracao-maxima", 1.2, notas=[.2, .3, .1] + [.1] * 12)
+        codigo, saida, _ = self.rodar("--sem-replanejar", "--de", 5, "--vozes-do-dub", "--aceleracao-maxima", 1.2, notas=[.2, .3, .1] + [.1] * 12)
         self.assertEqual(codigo, 0)
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual((resumo["voz_de_reserva"], resumo["palavras_em_duvida"]), (1, []))
@@ -386,7 +386,7 @@ class ProjetoFalso(unittest.TestCase):
     def test_fala_que_nao_cabe_de_jeito_nenhum_entra_e_avisa_o_conflito(self):
         # 3 s para 1,3 s de janela, e a fala seguinte começa 2 s depois do início desta:
         # nem a 1,25× ela termina antes da seguinte.
-        codigo, saida, _ = self.rodar("--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(3000))
+        codigo, saida, _ = self.rodar("--sem-replanejar", "--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(3000))
         self.assertEqual(codigo, 0)
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))
         self.assertTrue(all(x["audio"] for x in r))
@@ -401,7 +401,7 @@ class ProjetoFalso(unittest.TestCase):
 
     def test_fala_que_invadiria_a_seguinte_acelera_so_o_bastante_para_nao_invadir(self):
         # 2,3 s: a 1,08× entraria na fala seguinte; a 1,21× termina antes dela.
-        codigo, saida, _ = self.rodar("--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(2300))
+        codigo, saida, _ = self.rodar("--sem-replanejar", "--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(2300))
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
         self.assertNotIn("conflito", r)
         self.assertTrue(1.15 < r["taxa"] <= 1.25)
@@ -497,6 +497,58 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual(r["tomada"], "SEG_0003_t1")
         self.assertNotIn("tomada_de_rodada_anterior", r)
 
+    def test_replanejar_usa_o_silencio_depois_e_antes_e_nao_passa_dos_limites(self):
+        linhas = [dict(segment_id="A", start=1., end=2., inicio_do_ator=1., fim_do_ator=2.),
+                  dict(segment_id="B", start=3., end=4., inicio_do_ator=3., fim_do_ator=4.),
+                  dict(segment_id="C", start=4.6, end=5.6, inicio_do_ator=4.6, fim_do_ator=5.6)]
+        # B precisa de 1,7 s: tem 1 s de janela, 0,6 s de silêncio depois e 1 s antes.
+        mudou = completo.replanejar(linhas, {"A": 1., "B": 1.7, "C": 1.})
+        b = linhas[1]
+        self.assertAlmostEqual(b["end"], 4.5)                    # no máximo 0,5 s depois do ator
+        self.assertAlmostEqual(b["start"], 2.8)                  # e os 0,2 s que faltam, antes
+        self.assertEqual((b["guia_inicio"], b["guia_fim"]), (3., 4.))
+        self.assertEqual(mudou["B"]["falta"], 0)
+        self.assertEqual(linhas[2]["start"], 4.6)                # ninguém foi empurrado
+        # Nenhuma janela começa antes de a anterior terminar, mesmo quando a fala começa mais cedo.
+        linhas = [dict(segment_id="A", start=1., end=2., inicio_do_ator=1., fim_do_ator=2.),
+                  dict(segment_id="B", start=2.25, end=3., inicio_do_ator=2.25, fim_do_ator=3.),
+                  dict(segment_id="C", start=3.02, end=4., inicio_do_ator=3.02, fim_do_ator=4.)]
+        completo.replanejar(linhas, {"A": .8, "B": .95, "C": 1.})
+        self.assertLess(linhas[1]["start"], 2.25)
+        self.assertTrue(all(a["end"] <= b["start"] for a, b in zip(linhas, linhas[1:])))
+
+    def test_replanejar_empurra_a_seguinte_so_se_ela_tem_sobra_e_nao_acumula(self):
+        def cena():
+            return [dict(segment_id=i, start=t, end=t + 1, inicio_do_ator=t, fim_do_ator=t + 1.)
+                    for i, t in (("A", 1.), ("B", 2.05), ("C", 3.1), ("D", 4.15))]
+        # A precisa de 1,3 s e está colada em B, que só precisa de 0,7 s. Primeiro A começa
+        # 0,2 s antes; o 0,1 s que falta vem de B, que começa esse tanto depois.
+        linhas = cena()
+        mudou = completo.replanejar(linhas, {"A": 1.3, "B": .7, "C": 1., "D": 1.})
+        self.assertEqual((mudou["A"]["antes"], mudou["A"]["empurra"]), (.2, .1))
+        self.assertAlmostEqual(linhas[0]["start"], .8)
+        self.assertAlmostEqual(linhas[1]["start"], 2.15)
+        self.assertAlmostEqual(linhas[1]["end"], 3.05)            # B termina onde já terminaria
+        self.assertEqual((linhas[2]["start"], linhas[3]["start"]), (3.1, 4.15))   # o atraso morre em B
+        # Se B também não tem sobra, ninguém é empurrado e a falta fica registrada.
+        linhas = cena()
+        mudou = completo.replanejar(linhas, {"A": 1.3, "B": 1., "C": 1., "D": 1.})
+        self.assertEqual(linhas[1]["start"], 2.05)
+        self.assertAlmostEqual(mudou["A"]["falta"], .1)
+
+    def test_segunda_passada_resolve_a_fala_que_nao_coube(self):
+        # 1,6 s para 1,3 s de janela: não cabe em 1,08×. Há 1 s de silêncio depois da primeira fala
+        # e a segunda passada dá a ela o tempo medido.
+        codigo, saida, tela = self.rodar("--tomadas", 1, "--ate", 2.5, tomada=lambda t: som(1600))
+        self.assertIn("segunda passada", tela)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertNotIn("passa_da_janela_s", r)
+        self.assertLessEqual(r["taxa"], motor.LIMITE + .001)
+        resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
+        self.assertEqual((resumo["conflitos_de_voz"], resumo["atraso_acumulado_ms"]), ({}, 0))
+        self.assertIn("SEG_0001", resumo["janelas_refeitas"])
+        self.assertTrue((self.raiz / "saida.passada1" / "relatorio.json").is_file())
+
     def test_com_descartar_a_fala_que_nao_cabe_fica_sem_dublagem(self):
         with self.assertRaises(ValueError):
             self.rodar("--tomadas", 1, "--ate", 2.5, "--descartar", tomada=lambda t: som(2400))
@@ -513,7 +565,7 @@ class ProjetoFalso(unittest.TestCase):
         roteiro.parent.mkdir()
         roteiro.write_text(json.dumps(linhas), encoding="utf-8")
         (self.raiz / "r" / "vozes.json").write_text(json.dumps({"LIA": "../projeto/audio_cache/ref.wav"}))
-        codigo, saida, _ = self.rodar("--tomadas", 1, "--roteiro", roteiro, "--aceleracao-maxima", 1.2, tomada=lambda t: som(1850))
+        codigo, saida, _ = self.rodar("--sem-replanejar", "--tomadas", 1, "--roteiro", roteiro, "--aceleracao-maxima", 1.2, tomada=lambda t: som(1850))
         self.assertEqual(codigo, 0)
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
         self.assertGreater(r["taxa"], motor.LIMITE)

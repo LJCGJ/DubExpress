@@ -15,6 +15,7 @@ Junta as peças que já existem, sem refazer nenhuma:
 Nada é escrito na pasta do projeto do Dub.
 """
 import argparse
+import gc
 import conferir
 import hashlib
 import json
@@ -27,6 +28,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from dub import ESTILOS, executar, json_gravar, json_ler
+from encurtar import corrigir
 from motor import LIMITE, SR, blocos, envelope, ff, intensidade, ler, rms, salvar
 
 REVISAO = "452d3f434aa592098f1eedac9099f33642ab2da5"
@@ -180,6 +182,11 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
                      start=float(f["start"]), end=float(f["end"]),
                      source_text=f.get("source_text", ""), target_text=f["target_text"].strip(),
                      estilo="auto", semitons="auto")
+        certo = corrigir(linha["target_text"])
+        if certo != linha["target_text"]:
+            f.setdefault("texto_do_dub", linha["target_text"])
+            f["revisao"] = (f.get("revisao") + " + " if f.get("revisao") else "") + "português"
+            linha["target_text"] = certo
         for chave in ("alternativas", "texto_do_dub", "personagem_anterior", "revisao", "segmentos_origem"):
             if f.get(chave):
                 linha[chave] = f[chave]
@@ -191,6 +198,9 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
         if reserva:
             linha["audio_reserva"] = str(reserva)
         linhas.append(linha)
+    for l in linhas:
+        # O horário do ator fica guardado: é a referência de toda mudança de janela.
+        l.update(inicio_do_ator=l["start"], fim_do_ator=l["end"])
     # 1. Tempo que sobra na vizinha colada vai para quem não cabe.
     redistribuir(linhas)
     # 2. Depois, cada fala avança sobre o silêncio que vier depois dela.
@@ -201,6 +211,114 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
         if teto > atual["end"]:
             atual["end"] = round(teto, 3)
     return linhas
+
+
+# Sincronia adaptativa. Sem análise de câmera, vale um limite só para todas as falas.
+ANTES, DEPOIS, DESLOCA = .2, .5, .2
+
+
+def duracoes_medidas(pasta, relatorio):
+    """Quantos segundos cada fala precisa de verdade, medido nas tomadas da primeira passada.
+
+    A fala que coube precisa do que ocupou. A que não coube precisa da sua tomada
+    mais curta com boa pronúncia, já sem silêncio nas pontas e com as pausas
+    internas encurtadas, na velocidade normal (1,08×).
+    """
+    from dub import COMPARA, limiar
+    from motor import compactar, recorte
+    medidas = {}
+    for r in relatorio:
+        if not r.get("audio"):
+            continue
+        apertada = "passa_da_janela_s" in r or r.get("taxa", 1) > LIMITE + .005
+        if not apertada:
+            b = blocos(ler(pasta / "trechos" / f"{r['id']}_depois.wav"), pausa=24)
+            if b:
+                medidas[r["id"]] = (b[-1][1] - b[0][0]) / SR
+            continue
+        boas = []
+        for nome, d in (r.get("tomadas") or {}).items():
+            arquivo = pasta / "trechos" / f"{nome}.wav"
+            if d.get("texto") == r["texto"] and arquivo.is_file() \
+                    and d.get("palavras", 1.) >= limiar(COMPARA, len(r["texto"].split())):
+                try:
+                    boas.append(len(compactar(recorte(ler(arquivo)))[0]) / SR / LIMITE)
+                except ValueError:
+                    pass
+        if boas:
+            medidas[r["id"]] = min(boas) + .03
+    return medidas
+
+
+def replanejar(linhas, precisa, antes=ANTES, depois=DEPOIS, desloca=DESLOCA):
+    """Dá mais janela à fala que não coube, com a duração real medida. Devolve o que mudou, por fala.
+
+    Quem coube na primeira passada fica como estava. A fala que precisa de mais tempo pega,
+    nesta ordem: o silêncio depois dela (até `depois` s além do fim do ator); o silêncio
+    antes (começa até `antes` s antes do ator); e, se a fala seguinte tem tempo sobrando,
+    empurra o começo dela (até `desloca` s depois do ator). A seguinte termina onde já
+    terminaria, então o atraso não passa adiante.
+    """
+    mudancas = {}
+    voz_anterior, atraso = -1e9, 0.
+    for k, l in enumerate(linhas):
+        ini_ator, fim_ator = l.get("inicio_do_ator", l["start"]), l.get("fim_do_ator", l["end"])
+        seguinte = linhas[k + 1] if k + 1 < len(linhas) else None
+        ini, fim = l["start"] + atraso, l["end"]
+        prox = seguinte["start"] if seguinte else fim + depois
+        precisa_ = precisa.get(l["segment_id"], fim - ini)
+        falta = precisa_ - (fim - ini)
+        usado = dict(depois=0., antes=0., empurra=0., atraso=round(atraso, 3))
+        if falta > 0:  # 1. o silêncio depois
+            d = max(0., min(falta, prox - RESPIRO - fim, fim_ator + depois - fim))
+            fim, falta, usado["depois"] = fim + d, falta - d, round(d, 3)
+        if falta > 0 and atraso == 0:  # 2. o silêncio antes
+            d = max(0., min(falta, ini - (voz_anterior + RESPIRO), ini - (ini_ator - antes)))
+            ini, falta, usado["antes"] = ini - d, falta - d, round(d, 3)
+            if d and k:
+                # A janela da fala anterior termina antes de esta começar: a voz dela já tinha terminado.
+                linhas[k - 1]["end"] = round(min(linhas[k - 1]["end"], ini - RESPIRO / 2), 3)
+        atraso = 0.
+        if falta > 0 and seguinte is not None:  # 3. a fala seguinte começa um pouco depois, se tem sobra
+            ini_s = seguinte.get("inicio_do_ator", seguinte["start"])
+            sobra = (seguinte["end"] - seguinte["start"]) - precisa.get(seguinte["segment_id"], seguinte["end"] - seguinte["start"])
+            d = max(0., min(falta, sobra, ini_s + desloca - seguinte["start"]))
+            if d > .01:
+                fim, falta, atraso, usado["empurra"] = seguinte["start"] + d - RESPIRO / 2, falta - d, d, round(d, 3)
+        l["start"], l["end"] = round(ini, 3), round(max(fim, ini + .2), 3)
+        if abs(l["start"] - ini_ator) > .001 or abs(l["end"] - fim_ator) > .001:
+            l.update(guia_inicio=ini_ator, guia_fim=fim_ator)
+        usado["falta"] = round(max(0., falta), 3)
+        if any(usado[c] > .001 for c in usado):
+            mudancas[l["segment_id"]] = usado
+        voz_anterior = l["start"] + min(precisa_, l["end"] - l["start"])
+    return mudancas
+
+
+def sobreposicoes_de_voz(pasta, linhas, relatorio):
+    """Onde a voz de uma fala ainda soa quando a da seguinte começa. {id: segundos}.
+
+    Uma tomada pode passar da sua janela e cair no silêncio antes da fala
+    seguinte: isso é sobreposição de janelas, não de palavras. Aqui conta só a de palavras.
+    """
+    por_id = {r["id"]: r for r in relatorio if r.get("audio")}
+    vozes = {}
+    for l in linhas:
+        r = por_id.get(l["segment_id"])
+        if not r:
+            continue
+        b = blocos(ler(pasta / "trechos" / f"{r['id']}_depois.wav"), pausa=24)
+        if b:
+            fim = l["start"] + b[-1][1] / SR
+            if "passa_da_janela_s" in r:
+                fim = l["end"] + max(0., r["passa_da_janela_s"])
+            vozes[l["segment_id"]] = (l["start"] + b[0][0] / SR, fim)
+    saida, ordem = {}, [l["segment_id"] for l in linhas if l["segment_id"] in vozes]
+    for a, b in zip(ordem, ordem[1:]):
+        cima = vozes[a][1] - vozes[b][0]
+        if cima > .03:
+            saida[a] = round(cima, 2)
+    return saida
 
 
 def necessidade(linha):
@@ -695,6 +813,24 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
                           r.get("ouvido", ""), r.get("configuracoes_tentadas", 1), len(r.get("tomadas", {})))
                          for r in conferidas if r["faixa"] != "aprovada" or r.get("configuracoes_tentadas", 1) > 1],
                         "Todas aprovadas na primeira configuração.")
+    janelas = dados.get("janelas_refeitas") or {}
+    if janelas:
+        ms = lambda v: f"{round(1000 * v)} ms" if v else "—"  # noqa: E731
+        texto += ["## Sincronia adaptativa", "",
+                  "Depois da primeira passada, as janelas foram refeitas com a duração medida de cada fala. "
+                  f"Atraso acumulado no fim do trecho: {dados.get('atraso_acumulado_ms', 0)} ms.", ""]
+        texto += tabela("Falas que ganharam tempo", ["Fala", "Começa antes do ator", "Usa o silêncio depois",
+                                                       "Empurra a seguinte", "Começa atrasada pela anterior", "Ainda falta"],
+                        [(i, ms(j["antes"]), ms(j["depois"]), ms(j["empurra"]), ms(j["atraso"]), ms(j["falta"]))
+                         for i, j in janelas.items()], "Nenhuma.")
+    por_cima = dados.get("conflitos_de_voz")
+    if por_cima is not None:
+        texto += tabela("Vozes que se sobrepõem de verdade", ["Fala", "Ainda soa quando a seguinte começa"],
+                        [(i, f"{v:.2f} s".replace(".", ",")) for i, v in por_cima.items()],
+                        "Nenhuma: onde uma fala passa da janela, ela termina antes de a seguinte começar a soar.")
+    texto += tabela("Por que cada versão do texto ficou ou não", ["Fala", "Texto", "O que houve"],
+                    [(r["id"], t["texto"], t["motivo"]) for r in falas for t in r.get("textos_tentados", [])],
+                    "Todas as falas ficaram com o primeiro texto.")
     texto += tabela("Falas encurtadas", ["Tempo", "Fala", "Texto do roteiro", "Texto dublado"],
                     [(hora(r["inicio"]), r["id"], r["texto_original"], r["texto"]) for r in falas if "texto_original" in r],
                     "Nenhuma.")
@@ -812,6 +948,7 @@ def rodar(a):
                           ", ".join(f"{p} {v:.1f}" for p, v in sorted(ritmo_da_voz.items())))
             mudancas, recusas_de_texto = revisar_traducao(falas, nomes, generos, medida, adaptador, a.de, a.ate, ritmo_da_voz)
             del adaptador  # libera a memória antes de carregar o modelo de voz
+            gc.collect()
             print(f"Tradução revisada: {len(mudancas)} fala(s) mudaram.")
         linhas = montar_roteiro(projeto, falas, nomes, a.de, a.ate)
         if not linhas:
@@ -867,23 +1004,48 @@ def rodar(a):
         from cache import Melhores
         for rodada in a.anteriores:
             print(f"Aproveitadas de {rodada.name}: {Melhores(guardadas).importar_rodada(rodada)} tomada(s).")
-    codigo = executar(SimpleNamespace(
+    argumentos = dict(
         fonte=a.roteiro, saida=pasta, neural=True, roteiro=False, wavs=None, limite=None,
         video=None, guia=guia, vozes=vozes, autorizo_vozes=True, tomadas=a.tomadas,
         ajustar_timbre=timbre_disponivel(a), modelo_onnx=a.modelo_onnx, device="cpu",
         entonacao=a.entonacao or not (a.sem_entonacao or a.vozes_do_dub), aceleracao_maxima=a.aceleracao_maxima,
         cache=None if a.sem_cache else (a.cache or pasta.with_name("cache-de-tomadas")),
         aceleracao_necessaria=max(a.aceleracao_maxima, a.aceleracao_necessaria), melhores=guardadas,
-        conferir=conferencia(a), encurtar=not a.sem_encurtar, nunca_descartar=not a.descartar))
+        conferir=conferencia(a), encurtar=not a.sem_encurtar, nunca_descartar=not a.descartar)
+    # O modelo que mediu as vozes sai da memória antes de entrar o que sintetiza.
+    identidade = None
+    gc.collect()
+    codigo = executar(SimpleNamespace(**argumentos))
+    gc.collect()
     relatorio = json_ler(pasta / "relatorio.json")
     linhas = json_ler(pasta / "roteiro.json")
     if not any(r["audio"] for r in relatorio):
         raise ValueError("Nenhuma fala coube. Veja o painel e revise o roteiro.")
+    janelas = {}
+    apertadas = [r["id"] for r in relatorio if "passa_da_janela_s" in r or r.get("taxa", 1) > LIMITE + .005]
+    if apertadas and not a.sem_replanejar and argumentos.get("cache"):
+        # Segunda passada: agora se sabe quanto cada fala dura de verdade. As janelas são
+        # refeitas com essa medida e a escolha é repetida; as tomadas voltam do cache.
+        janelas = replanejar(linhas, duracoes_medidas(pasta, relatorio))
+        primeira = pasta.with_name(pasta.name + ".passada1")
+        if primeira.exists():
+            raise ValueError(f"A pasta {primeira} já existe. Use um nome novo.")
+        pasta.rename(primeira)
+        segundo = pasta.with_name(pasta.name + ".roteiro2")
+        segundo.mkdir(parents=True, exist_ok=True)
+        json_gravar(segundo / "roteiro.json", linhas)
+        print(f"Sincronia: {len(apertadas)} fala(s) não couberam. Janelas refeitas com a duração medida; segunda passada.")
+        codigo = executar(SimpleNamespace(**dict(argumentos, fonte=segundo / "roteiro.json")))
+        relatorio = json_ler(pasta / "relatorio.json")
+        linhas = json_ler(pasta / "roteiro.json")
     video = a.video or (Path(meta["video"]) if meta.get("video") and Path(meta["video"]).is_file() else None)
     final = mixar(pasta, fundo, ler(guia), video, linhas, relatorio)
     dados = resumo(relatorio, avisos_voz)
     json_gravar(pasta / "resumo.json", dados)
-    dados.update(personagens_corrigidos=sorted(trocas), traducao_revisada=sorted(mudancas))
+    por_cima = sobreposicoes_de_voz(pasta, linhas, relatorio)
+    dados.update(personagens_corrigidos=sorted(trocas), traducao_revisada=sorted(mudancas),
+                 conflitos_de_voz=por_cima, janelas_refeitas=janelas,
+                 atraso_acumulado_ms=round(1000 * max(0., linhas[-1]["start"] - linhas[-1].get("inicio_do_ator", linhas[-1]["start"]))))
     json_gravar(pasta / "resumo.json", dados)
     relatorio_da_rodada(relatorio, dados, json_ler(vozes), pasta / "relatorio.md", linhas, recusas_de_texto)
     print(f"{dados['dubladas']}/{dados['falas']} falas dubladas, {dados['interpretadas']} interpretadas "
@@ -913,6 +1075,8 @@ def parser():
     p.add_argument("--sem-cache", action="store_true", help="Gerar todas as tomadas de novo")
     p.add_argument("--aceleracao-necessaria", type=float, default=1.15, metavar="X",
                    help="Até quanto acelerar quando nada coube no limite normal (padrão 1.15)")
+    p.add_argument("--sem-replanejar", action="store_true",
+                   help="Não refazer as janelas com a duração medida das falas (segunda passada)")
     p.add_argument("--sem-encurtar", action="store_true",
                    help="Não tentar versões mais curtas do texto quando a fala não cabe")
     p.add_argument("--descartar", action="store_true",

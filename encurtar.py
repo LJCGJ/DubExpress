@@ -20,6 +20,18 @@ REFORCOS = [(r"\be também\b", "e"), (r"\b(?:muito|realmente|simplesmente|totalm
             (r"\bmesmo(?=\s*[.!?…]*$)", "")]
 
 
+# Erros comuns de tradução automática que nenhum brasileiro diz.
+# "Tá tudo bem" está certo (o sujeito é "tudo"); "tô tudo bem" não existe.
+ERROS = [(r"\b(tô|tou|estou|tamos|estamos) tudo bem\b", r"\1 bem")]
+
+
+def corrigir(texto):
+    """Conserta construções erradas que a tradução automática repete. "Tô tudo bem." vira "Tô bem."."""
+    for de, para in ERROS:
+        texto = re.sub(de, para, texto, flags=re.I)
+    return texto
+
+
 def _trocar(texto, regras):
     for de, para in regras:
         def por(m, para=para):

@@ -94,6 +94,20 @@ Quando a primeira leva não é aprovada, o programa tenta outras configurações
 
 Antes disso, num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha, sem começar a mais de 0,8 s de onde o ator começou. `--sem-encurtar` pula a etapa 3 e `--descartar` troca a etapa 4 pelo silêncio. As regras de encurtar não reescrevem a frase: quando elas não bastam, o conserto é revisar o texto.
 
+### Sincronia adaptativa: segunda passada com a duração medida
+
+A voz sintetizada fala mais devagar que muitos atores: uma frase que o ator diz em 1,4 s pode levar 1,9 s. Só depois de sintetizar se sabe quanto cada fala dura. Por isso, quando alguma fala não cabe, o programa mede a duração real das tomadas e faz uma segunda passada com as janelas refeitas. As tomadas voltam do cache, então a segunda passada é rápida.
+
+Quem coube na primeira passada fica como estava. A fala que precisa de mais tempo ganha, nesta ordem:
+
+1. o silêncio depois dela, até 0,5 s além do fim do ator;
+2. o silêncio antes: começa até 0,2 s antes do ator, nunca por cima da voz anterior;
+3. um empurrão na fala seguinte, de até 0,2 s, só se a seguinte tem tempo sobrando. A seguinte termina onde já terminaria, então o atraso não passa adiante: o atraso acumulado no fim é sempre zero.
+
+Antes de acelerar, as tomadas também são tentadas com as pausas internas encurtadas (a pausa maior que 0,22 s cai para 0,22 s). E o som que o sintetizador inventa antes ou depois do texto é cortado, usando o horário de cada palavra reconhecida.
+
+O programa não analisa a imagem: não sabe se a boca do personagem está visível. Os limites são os mesmos para todas as falas. O relatório separa a fala que passa da sua janela e cai no silêncio (sobreposição de janelas) da voz que ainda soa quando a seguinte começa (sobreposição de palavras), e diz por que cada versão do texto foi usada ou descartada. `--sem-replanejar` desliga a segunda passada, que também depende do cache.
+
 ### Frase partida vira uma fala só
 
 Quando uma frase está partida em falas seguidas do mesmo personagem (a primeira termina em reticências ou sem pontuação, e a seguinte, colada, começa com minúscula), o programa junta as duas antes de traduzir e de sintetizar. O modelo de texto revisa a frase completa, e uma tomada só ocupa a janela somada, com a pausa no meio. O relatório lista as frases juntadas.

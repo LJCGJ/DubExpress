@@ -124,6 +124,41 @@ class Conferente:
                                             condition_on_previous_text=False, without_timestamps=True)
         return " ".join(t.text.strip() for t in trechos)
 
+    def aparar(self, x, texto):
+        """Corta o que a tomada diz antes da primeira e depois da última palavra do roteiro.
+
+        O sintetizador às vezes começa com um som que não está no texto ("Tá doce.
+        Tudo certo aí?"). Com o horário de cada palavra reconhecida dá para cortar
+        só isso. Devolve o áudio (o mesmo, se não havia o que cortar) e os segundos tirados.
+        """
+        dados = ff("-f", "f32le", "-ar", SR, "-ac", 1, "-i", "-", "-ar", 16000, "-f", "f32le", "-",
+                   dados=np.asarray(x, "<f4").tobytes())
+        audio = np.frombuffer(dados, "<f4")
+        if len(audio) < 1600:
+            return x, 0.
+        trechos, _ = self.modelo.transcribe(np.concatenate([np.zeros(8000, "f"), audio, np.zeros(8000, "f")]),
+                                            language="pt", beam_size=1, condition_on_previous_text=False,
+                                            word_timestamps=True)
+        ditas = [(palavras(w.word), w.start - .5, w.end - .5) for t in trechos for w in t.words]
+        ditas = [(p[0], a, b) for p, a, b in ditas if p]
+        esperadas = palavras(texto)
+        if len(ditas) < 2 or not esperadas:
+            return x, 0.
+        primeira = next((k for k, (p, _, _) in enumerate(ditas) if parecidas(p, esperadas[0])), None)
+        ultima = next((k for k in range(len(ditas) - 1, -1, -1) if parecidas(ditas[k][0], esperadas[-1])), None)
+        ini, fim = 0, len(x)
+        if primeira:  # há palavras antes da primeira do roteiro
+            ini = max(0, round((ditas[primeira][1] - .04) * SR))
+        if ultima is not None and ultima < len(ditas) - 1:
+            fim = min(len(x), round((ditas[ultima][2] + .06) * SR))
+        if (ini == 0 and fim == len(x)) or fim - ini < .2 * SR:
+            return x, 0.
+        y = np.array(x[ini:fim], "f")
+        n = min(240, len(y) // 4)
+        y[:n] *= np.linspace(0, 1, n, dtype="f")
+        y[-n:] *= np.linspace(1, 0, n, dtype="f")
+        return y, (len(x) - len(y)) / SR
+
     def conferir(self, x, texto):
         ouvido = self.ouvir(x)
         return nota(texto, ouvido), ouvido

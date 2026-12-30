@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 
 import numpy as np
-from motor import ff, ler, salvar, recorte, posicionar, intensidade, SR, rms, blocos, LIMITE, dinamica, tempo
+from conferir import analisar
+from motor import ff, ler, salvar, recorte, posicionar, intensidade, SR, rms, blocos, LIMITE, dinamica, tempo, compactar
 
 ESTILOS = {"contido": .36, "natural": .48, "curioso": .56, "tenso": .62, "urgente": .72}
 
@@ -503,11 +504,21 @@ def executar(a):
                     except ValueError as err:
                         avisos.append(f"{nome} recusada. {err}")
                         continue
-                    opcoes.append((nome, x))
                     detalhes[nome] = dict(texto=dito, referencia=Path(ref_).name if ref_ else None, guiada=guiar)
                     if conferente:
                         notas[nome], ouvidos[nome] = conferente.conferir(x, dito)
+                        # Som inventado antes ou depois do texto: corta só ele, se o resto continuar valendo.
+                        if hasattr(conferente, "aparar") and any(
+                                p.startswith("a mais") for p in analisar(dito, ouvidos[nome])[1]):
+                            limpa, tirado = conferente.aparar(x, dito)
+                            if tirado > .05:
+                                nota_, ouvido_ = conferente.conferir(limpa, dito)
+                                if nota_ >= notas[nome] - .2:
+                                    x, notas[nome], ouvidos[nome] = limpa, max(nota_, notas[nome]), ouvido_
+                                    salvar(pasta/"trechos"/f"{nome}.wav", x)
+                                    detalhes[nome]["som_cortado_s"] = round(tirado, 2)
                         detalhes[nome].update(palavras=notas[nome], ouvido=ouvidos[nome])
+                    opcoes.append((nome, x))
                 return opcoes
 
             def arquivos_prontos():
@@ -630,6 +641,31 @@ def executar(a):
                         pass
                 return None
 
+            if not achou and a.neural:
+                # Antes de acelerar mais: as mesmas tomadas com as pausas internas encurtadas.
+                for n_texto, (dito_, opcoes_) in enumerate(por_texto):
+                    enxutas = []
+                    for nome_, x_ in opcoes_:
+                        try:
+                            y_, tirado = compactar(recorte(x_))
+                        except ValueError:
+                            continue
+                        if tirado >= .06:
+                            novo = nome_ + "_enxuta"
+                            enxutas.append((novo, y_))
+                            salvar(pasta/"trechos"/f"{novo}.wav", y_)
+                            detalhes[novo] = dict(detalhes.get(nome_, {}), pausas_encurtadas_s=round(tirado, 2))
+                            expressoes[novo] = expressoes.get(nome_, ex)
+                            if nome_ in notas:
+                                notas[novo], ouvidos[novo] = notas[nome_], ouvidos[nome_]
+                            if nome_ in guiadas:
+                                guiadas.add(novo)
+                            if nome_ in fracas:
+                                fracas.add(novo)
+                            medidas.add(novo)
+                    por_texto[n_texto] = (dito_, opcoes_ + enxutas)
+                    todas += [(o, dito_) for o in enxutas]
+                achou = varrer(COMPARA if conferente else 0, a.aceleracao_maxima)
             if not achou and conferente and necessaria > a.aceleracao_maxima:
                 achou = varrer(COMPARA, necessaria)
             if not achou and reserva:
@@ -686,6 +722,24 @@ def executar(a):
                 if dito != texto:
                     r.update(texto_original=texto, texto=dito)
                     extras.append(f"Texto encurtado para caber. Era: «{texto}»")
+            if a.neural and len(por_texto) > 1 or (a.neural and "passa_da_janela_s" in info):
+                # Por que cada versão do texto ficou ou não ficou.
+                tentados = []
+                for dito_, opcoes_ in por_texto:
+                    if dito_ == dito:
+                        tentados.append(dict(texto=dito_, motivo="usada"))
+                        continue
+                    corte_ = limiar(COMPARA, len(dito_.split()))
+                    boas = [len(recorte(x_)) / SR for nome_, x_ in opcoes_ if notas.get(nome_, 1.) >= corte_]
+                    if not opcoes_:
+                        motivo = "nenhuma tomada saiu"
+                    elif not boas:
+                        motivo = f"pronúncia: a melhor tomada foi entendida em {round(100 * max(notas.get(n_, 0) for n_, _ in opcoes_))}%"
+                    else:
+                        motivo = (f"não coube: a tomada mais curta com boa pronúncia tem {min(boas):.2f} s "
+                                  f"e a janela tem {n / SR:.2f} s").replace(".", ",")
+                    tentados.append(dict(texto=dito_, motivo=motivo))
+                r["textos_tentados"] = tentados
             if detalhes:
                 r["tomadas"] = detalhes
                 r["configuracoes_tentadas"] = len({(d["referencia"], d["guiada"]) for d in detalhes.values()})
