@@ -460,6 +460,40 @@ def expressoes(falas, original):
     return saida
 
 
+# Quantos semitons acima do tom normal do personagem a fala precisa estar para contar como
+# aguda (grito, susto, desespero). Abaixo disso, a fala intensa é a de raiva contida, firme.
+AGUDA = 3.
+# Abaixo desta intensidade a fala é contida: quase um murmúrio para o personagem.
+CONTIDA = .42
+
+
+def tons_relativos(falas, original):
+    """Quantos semitons cada fala está acima (ou abaixo) do tom mediano do seu personagem."""
+    try:
+        from timbre import _tom
+    except ImportError:
+        return {}
+    por_personagem = {}
+    for f in falas:
+        x = original[round(f["start"] * SR):round(f["end"] * SR)]
+        tom = _tom(x) if len(x) >= .3 * SR and not f.get("overlapped") else None
+        if tom:
+            por_personagem.setdefault(f.get("character_id"), []).append((f["segment_id"], 12 * np.log2(tom)))
+    saida = {}
+    for itens in por_personagem.values():
+        if len(itens) >= 4:
+            meio = float(np.median([t for _, t in itens]))
+            saida.update({i: round(t - meio, 1) for i, t in itens})
+    return saida
+
+
+def estilo_da_fala(expressao, tom_relativo):
+    """O perfil de voz que a fala pede: contido, natural, tenso (forte e grave) ou urgente (forte e agudo)."""
+    if expressao >= INTENSA:
+        return "urgente" if tom_relativo is not None and tom_relativo >= AGUDA else "tenso"
+    return "contido" if 0 < expressao <= CONTIDA else "natural"
+
+
 def _instavel(x):
     try:
         from timbre import instavel
@@ -551,6 +585,40 @@ def eco_de_ordem(falas, nomes):
                 a["personagem_anterior"] = trocas[a["segment_id"]]
                 a["character_id"] = b["character_id"]
                 break
+    return trocas
+
+
+def reacao_do_citado(falas, nomes, generos):
+    """"Ele dirige mal." ... "O quê?": quem reage é de quem se falou.
+
+    Vale para a reação curta (uma ou duas palavras, com ? ou !) que vem colada numa fala em
+    que alguém fala de um "he" ou de uma "she". O citado é o personagem daquele gênero que
+    não é quem falou nem com quem se falava (quem tinha a palavra logo antes). Só decide
+    quando sobra exatamente um, e só mexe em fala curta ou que o Dub marcou como incerta.
+    Devolve {segment_id: nome antigo}.
+    """
+    trocas = {}
+    for k in range(1, len(falas)):
+        r, a = falas[k], falas[k - 1]
+        texto = (r.get("source_text") or "").strip()
+        incerta = r.get("speaker_status") in ("unknown", "uncertain") and not r.get("reviewed")
+        if not (incerta or r["end"] - r["start"] < 1.) or len(texto.split()) > 2 or texto[-1:] not in "?!":
+            continue
+        if r["start"] - a["end"] > 1. or not a.get("character_id"):
+            continue
+        dito = re.sub(r"[^a-z' ]", " ", (a.get("source_text") or "").lower()).split()
+        citado = "male" if {"he", "him", "his", "he's"} & set(dito) else \
+            "female" if {"she", "her", "hers", "she's"} & set(dito) else None
+        if not citado:
+            continue
+        com_quem = next((f.get("character_id") for f in reversed(falas[:k - 1])
+                         if f.get("character_id") and f["character_id"] != a["character_id"]), None)
+        perto = {f.get("character_id") for f in falas[max(0, k - 8):k + 8]}
+        candidatos = [c for c in perto if c and generos.get(c) == citado and c not in (a["character_id"], com_quem)]
+        if len(candidatos) == 1 and candidatos[0] != r.get("character_id"):
+            trocas[r["segment_id"]] = nomes.get(r.get("character_id"), r.get("character_id"))
+            r["personagem_anterior"] = trocas[r["segment_id"]]
+            r["character_id"] = candidatos[0]
     return trocas
 
 
@@ -749,7 +817,7 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
     return mudancas, {k: list(dict.fromkeys(v)) for k, v in recusas.items()}, [falas[k]["segment_id"] for k in refeitas]
 
 
-def referencias_originais(falas, nomes, original, pasta, reserva, identidade=None, medida=None):
+def referencias_originais(falas, nomes, original, pasta, reserva, identidade=None, medida=None, tons=None):
     """Biblioteca de vozes por personagem e por emoção, tirada da fala original do vídeo.
 
     Como na V4: a voz clonada é a do próprio personagem, com uma gravação para a
@@ -787,7 +855,7 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
             exp_por_audio[id(x)] = (medida or {}).get(f["segment_id"])
             limpas.setdefault(c, []).append((x, nivel, intensidade(x), f["segment_id"]))
 
-    recusadas, gritos = set(), None
+    recusadas, gritos, divididos = set(), None, {}
     niveis = {c: float(np.median([n for _, n, _, _ in itens])) for c, itens in limpas.items()}
     if identidade is not None:
         gritos = {}
@@ -820,6 +888,10 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
                 if forte and propria >= PROPRIA_NO_GRITO and propria - alheia >= FOLGA_DE_VOZ \
                         and oscila <= GUIA_INSTAVEL:
                     gritos.setdefault(c, []).append(item[0])
+                    # Com o tom de cada fala, a voz intensa se divide em duas: a aguda e a firme.
+                    if tons is not None and item[3] in tons:
+                        divididos.setdefault(c, {}).setdefault(
+                            "urgente" if tons[item[3]] >= AGUDA else "tenso", []).append(item[0])
                 # Para guiar a interpretação basta não ser de outra pessoa nem ter duas vozes:
                 # um grito do próprio personagem parece menos com ele e ainda é o melhor guia.
                 if propria < alheia or oscila > GUIA_INSTAVEL:
@@ -858,13 +930,20 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
             continue
         if gravar(intensa, pasta / f"{c}.intensa.wav", 2.):
             perfil["tenso"] = perfil["urgente"] = f"vozes/{c}.intensa.wav"
-        # Só separa tensão e grito quando há material suficiente nos dois registros.
-        urgentes = [x for x in intensa if (exp_por_audio.get(id(x)) or 0) >= .84]
-        tensas = [x for x in intensa if INTENSA <= (exp_por_audio.get(id(x)) or 0) < .84]
-        if min(sum(map(len, urgentes)), sum(map(len, tensas))) >= 2 * SR:
-            for estilo, grupo in (("urgente", urgentes), ("tenso", tensas)):
-                gravar(grupo, pasta / f"{c}.{estilo}.wav", 2.)
-                perfil[estilo] = f"vozes/{c}.{estilo}.wav"
+            # Perfil próprio para a fala aguda (grito, susto) e para a firme (raiva), quando
+            # há fala limpa bastante de cada uma. Senão, as duas dividem a gravação intensa.
+            for estilo_, arquivo in (("urgente", "urgente"), ("tenso", "tenso")):
+                if gravar(divididos.get(c, {}).get(estilo_, []), pasta / f"{c}.{arquivo}.wav", 2.):
+                    perfil[estilo_] = f"vozes/{c}.{arquivo}.wav"
+            # Sem a medida de tom, a divisão é pela intensidade: grito de um lado, tensão do outro.
+            # Só quando há material suficiente nos dois registros.
+            if perfil["tenso"] == perfil["urgente"]:
+                urgentes = [x for x in intensa if (exp_por_audio.get(id(x)) or 0) >= .84]
+                tensas = [x for x in intensa if INTENSA <= (exp_por_audio.get(id(x)) or 0) < .84]
+                if min(sum(map(len, urgentes)), sum(map(len, tensas))) >= 2 * SR:
+                    for estilo_, grupo in (("urgente", urgentes), ("tenso", tensas)):
+                        gravar(grupo, pasta / f"{c}.{estilo_}.wav", 2.)
+                        perfil[estilo_] = f"vozes/{c}.{estilo_}.wav"
         if gravar(contida, pasta / f"{c}.contida.wav", 2.5):
             perfil["contido"] = f"vozes/{c}.contida.wav"
         mapa[c] = perfil
@@ -1058,6 +1137,18 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
                           f"{r.get('entonacao_st', 0):.1f}".replace(".", ","),
                           f"{r['entonacao_do_ator_st']:.1f}".replace(".", ",") if "entonacao_do_ator_st" in r else "")
                          for r in medidas if r in intensas or r in fora], "Nenhuma fala intensa no trecho.")
+    if dados.get("comparacao"):
+        cobertas = dados["comparacao"]["falas"]
+        notas_ = [c["semelhanca"] for c in cobertas if c["semelhanca"] is not None]
+        texto += [f"## Comparação com a referência ({dados['comparacao']['arquivo']})", "",
+                  "O texto da referência foi tirado do áudio dela por reconhecimento de fala, então pode ter erro de transcrição. "
+                  "A semelhança compara só as palavras; não mede voz nem emoção. Serve para ver onde o texto da rodada se afastou.", "",
+                  f"{len(cobertas)} falas cobertas pela referência; semelhança média do texto: "
+                  f"{round(100 * float(np.mean(notas_))) if notas_ else 0}%. "
+                  f"{sum(1 for n in notas_ if n >= .99)} iguais.", ""]
+        texto += tabela("Texto da referência e texto da rodada", ["Tempo", "Fala", "Referência", "Rodada", "Semelhança"],
+                        [(hora(c["inicio"]), c["id"], c["referencia"] or "(sem fala)", c["rodada"],
+                          f"{round(100 * c['semelhanca'])}%" if c["semelhanca"] is not None else "") for c in cobertas], "Nenhuma.")
     janelas = dados.get("janelas_refeitas") or {}
     if janelas:
         ms = lambda v: f"{round(1000 * v)} ms" if v else "—"  # noqa: E731
@@ -1101,6 +1192,31 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
     texto += tabela("Falas curtas que o reconhecedor não entendeu por inteiro", ["Tempo", "Fala", "Texto", "Ouviu", "Nota"],
                     curtas, "Nenhuma.")
     Path(destino).write_text("\n".join(texto), encoding="utf-8")
+
+
+def comparar_com_referencia(palavras, relatorio, deslocamento=0., duracao=None):
+    """Põe o texto de uma dublagem de referência ao lado do texto da rodada, fala por fala.
+
+    `palavras`: [(início, fim, palavra)] reconhecidas na referência, no tempo dela.
+    `deslocamento`: quantos segundos somar ao tempo da referência para chegar ao tempo do
+    vídeo. `duracao`: até que segundo da referência ela mostra a mesma cena.
+    Devolve [dict(id, inicio, referencia, rodada, semelhanca)] só das falas que a referência cobre.
+    """
+    marcas = [((i + f) / 2 + deslocamento, p) for i, f, p in palavras if duracao is None or f <= duracao]
+    falas = sorted((r for r in relatorio if r["audio"]), key=lambda r: r["inicio"])
+    if not marcas or not falas:
+        return []
+    fim_da_referencia = max(t for t, _ in marcas)
+    saida = []
+    for k, r in enumerate(falas):
+        de = r["inicio"] - .25 if k else float("-inf")
+        ate = falas[k + 1]["inicio"] - .25 if k + 1 < len(falas) else float("inf")
+        if r["inicio"] > fim_da_referencia + .5:
+            break
+        dito = " ".join(p for t, p in marcas if de <= t < ate)
+        saida.append(dict(id=r["id"], inicio=r["inicio"], referencia=dito, rodada=r["texto"],
+                          semelhanca=round(conferir.nota(dito, r["texto"]), 2) if dito else None))
+    return saida
 
 
 def timbre_disponivel(a):
@@ -1175,6 +1291,12 @@ def rodar(a):
         for i, antigo in ecos.items():
             print(f"Personagem corrigido pelo diálogo: {i} era de {antigo}.")
         trocas.update(ecos)
+        generos = {c["character_id"]: c.get("gender") for c in json_ler(projeto / "characters.json")} \
+            if (projeto / "characters.json").is_file() else {}
+        citados = reacao_do_citado(falas, nomes, generos)
+        for i, antigo in citados.items():
+            print(f"Personagem corrigido pelo diálogo: {i} era de {antigo}.")
+        trocas.update(citados)
         # A base sintética é uma reserva por personagem. Um corte manual não
         # pode eliminar a única referência existente nem virar áudio de reserva.
         import copy
@@ -1208,8 +1330,6 @@ def rodar(a):
             if identidade is not None:
                 identidade = None
                 gc.collect()
-            generos = {c["character_id"]: c.get("gender") for c in json_ler(projeto / "characters.json")} \
-                if (projeto / "characters.json").is_file() else {}
             adaptador = adaptar.Adaptador(a.modelo_texto, None if a.sem_cache else
                                           (a.cache or pasta.with_name("cache-de-tomadas")) / "texto.json",
                                           modo=a.traducao)
@@ -1262,7 +1382,9 @@ def rodar(a):
         if not a.vozes_do_dub:
             # Padrão, como na V4: a voz clonada é a do próprio personagem no vídeo.
             mapa, extras, recusadas = referencias_originais(
-                falas_do_dub, nomes, original, preparo / "vozes", mapa, identidade, expressoes(falas_do_dub, original))
+                falas_do_dub, nomes, original, preparo / "vozes", mapa, identidade, expressoes(falas_do_dub, original),
+                tons_relativos(falas_do_dub, original))
+            tons = tons_relativos(falas, original)
             avisos_voz = extras
             for l in linhas:
                 # Com a voz clonada, a voz do Dub não entra de reserva: trocaria de voz no meio da cena.
@@ -1278,12 +1400,10 @@ def rodar(a):
                     l["expressao"] = ESTILOS[l["estilo"]]
                     l["guia_so_se_preciso"] = l["estilo"] not in ("tenso", "urgente")
                     continue
-                nivel = l.get("expressao", .55)
-                perfil = mapa.get(l["character_id"], {})
-                if nivel >= INTENSA:
-                    l["estilo"] = "urgente" if nivel >= .84 and "urgente" in perfil else "tenso"
-                else:
-                    l["estilo"] = "contido" if nivel <= .40 and "contido" in perfil else "natural"
+                l["estilo"] = estilo_da_fala(l.get("expressao", 0), tons.get(l["segment_id"]))
+                if l["segment_id"] in tons:
+                    l["tom_relativo_st"] = tons[l["segment_id"]]
+                if l["estilo"] in ("natural", "contido"):
                     l["guia_so_se_preciso"] = True
         presentes = {l["character_id"] for l in linhas}
         mapa = {c: v for c, v in mapa.items() if c in presentes}
@@ -1356,6 +1476,12 @@ def rodar(a):
                  atraso_acumulado_ms=round(1000 * max(0., linhas[-1]["start"] - linhas[-1].get("inicio_do_ator", linhas[-1]["start"]))))
     if desempenho:
         dados["texto"] = desempenho
+    if a.comparar and conferencia(a):
+        ouvinte = conferir.Conferente(conferencia(a))
+        trilha = np.frombuffer(ff("-i", a.comparar, "-map", "0:a:0", "-ar", SR, "-ac", 1, "-f", "f32le", "-"), "<f4")
+        dados["comparacao"] = dict(arquivo=a.comparar.name, falas=comparar_com_referencia(
+            ouvinte.transcrever(trilha), relatorio, a.comparar_deslocamento, a.comparar_duracao))
+        del ouvinte
     dados["direcao_manual"] = [l["segment_id"] for l in linhas if l.get("direcao")]
     json_gravar(pasta / "resumo.json", dados)
     relatorio_da_rodada(relatorio, dados, json_ler(vozes), pasta / "relatorio.md", linhas, recusas_de_texto)
@@ -1381,6 +1507,12 @@ def parser():
                    help="Experimental: até quanto acelerar a fala (padrão 1.08, máximo 1.3)")
     p.add_argument("--modelo-texto", type=Path, metavar="GGUF",
                    help="Opcional: modelo de linguagem local que revisa a tradução com o contexto da cena")
+    p.add_argument("--comparar", type=Path, metavar="VIDEO",
+                   help="Dublagem de referência (a primeira trilha de áudio): o relatório põe o texto dela ao lado do da rodada")
+    p.add_argument("--comparar-deslocamento", type=float, default=0., metavar="S",
+                   help="Segundos a somar ao tempo da referência para chegar ao tempo do vídeo")
+    p.add_argument("--comparar-duracao", type=float, metavar="S",
+                   help="Até que segundo da referência ela mostra a mesma cena")
     p.add_argument("--modelo-texto-maior", type=Path, metavar="GGUF",
                    help="Opcional: segundo modelo, melhor e mais lento, para refazer as falas em que o "
                         "primeiro perdeu sentido e as falas intensas (modo equilibrado)")

@@ -4,8 +4,8 @@ name: Fluxo completo no Windows
 on:
   workflow_dispatch:
   push:
-    branches: [versao-completa]
-    paths: ['.github/workflows/windows.yml']
+    branches: [main]
+    paths: ['.github/workflows/windows.yml', 'Dublar.ps1']
 
 permissions:
   contents: read

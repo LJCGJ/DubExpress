@@ -1,7 +1,7 @@
 name: Modo completo
 on:
   push:
-    branches: [main, versao-completa]
+    branches: [main]
     paths: ['*.py', 'Dublar.ps1', 'requirements-*.txt', '.github/workflows/completo.yml']
   pull_request:
 

@@ -126,6 +126,14 @@ class Conferente:
                                             condition_on_previous_text=False, without_timestamps=True)
         return " ".join(t.text.strip() for t in trechos)
 
+    def transcrever(self, x):
+        """Palavras reconhecidas num áudio mono a 24 kHz, com o tempo de cada uma: [(início, fim, palavra)]."""
+        dados = ff("-f", "f32le", "-ar", SR, "-ac", 1, "-i", "-", "-ar", 16000, "-f", "f32le", "-",
+                   dados=np.asarray(x, "<f4").tobytes())
+        trechos, _ = self.modelo.transcribe(np.frombuffer(dados, "<f4"), language="pt", beam_size=1,
+                                            condition_on_previous_text=False, word_timestamps=True, vad_filter=True)
+        return [(float(p.start), float(p.end), p.word.strip()) for t in trechos for p in (t.words or [])]
+
     def aparar(self, x, texto):
         """Corta o que a tomada diz antes da primeira e depois da última palavra do roteiro.
 

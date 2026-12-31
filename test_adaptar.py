@@ -42,12 +42,23 @@ class Checagens(unittest.TestCase):
         self.assertEqual(fidelidade(placa, "Sério? Vou checar a placa.", [{"en": "run", "pt": "checar"}, {"en": "plates", "pt": "a placa"}]), [])
         # "Really?" é muleta e pode sumir; "Crazy?" é pergunta de verdade.
         self.assertEqual(fidelidade(placa, "Vou checar a placa.", [{"en": "plates", "pt": "placa"}]), [])
-        self.assertEqual(fidelidade("Why? Crazy?", "Por quê?", [{"en": "Crazy?", "pt": "Por quê?"}]), ["uma pergunta"])
+        self.assertEqual(fidelidade("Why? Crazy?", "Por quê?", [{"en": "Crazy?", "pt": "Por quê?"}]), ["crazy", "uma pergunta"])
         # Um trecho não vale para duas coisas.
         self.assertEqual(fidelidade("You're mean! And also crazy.", "Você é louca!",
                                     [{"en": "mean", "pt": "louca"}, {"en": "crazy", "pt": "louca"}]), ["crazy"])
         self.assertEqual(fidelidade("Don't call me crazy, bro.", "Não me chama de louca!",
                                     [{"en": "crazy", "pt": "louca"}, {"en": "bro", "pt": None}]), [])
+
+    def test_glossario_pega_a_ameaca_que_virou_xingamento(self):
+        from adaptar import fidelidade, perdas_do_glossario
+        self.assertEqual(perdas_do_glossario("You're fucking dead!", "Vai se ferrar!"), ["dead"])
+        self.assertEqual(perdas_do_glossario("You're fucking dead!", "Eu vou te matar!"), [])
+        self.assertEqual(perdas_do_glossario("Really? We gotta run these plates.", "Sério? Checar!"), ["plates"])
+        self.assertEqual(perdas_do_glossario("I'm driving.", "Eu vou."), ["driving"])
+        self.assertEqual(perdas_do_glossario("I'm driving.", "Eu dirijo."), [])
+        # Na nota de fidelidade, a perda do glossário não se repete com a que o modelo apontou.
+        self.assertEqual(fidelidade("You're fucking dead!", "Sai!", [{"en": "fucking dead", "pt": None}]), ["dead"])
+        self.assertEqual(fidelidade("You're fucking dead!", "Você tá morta!", [{"en": "dead", "pt": "morta"}]), [])
 
     def test_em_fala_de_duas_palavras_a_proposta_so_entra_como_alternativa(self):
         from adaptar import escolher

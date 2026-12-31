@@ -217,6 +217,10 @@ def escolher_com_folga(opcoes, reserva, n, guia, teto, so_na_boca=False, audicao
 DUVIDA = "O reconhecedor ouviu outra coisa"
 # Acima disto, a tomada tem tom demais longe da mediana: soa grave e aguda na mesma fala.
 OSCILA = .25
+# No último recurso, pausa interna maior que isto (em segundos) é encolhida até aqui.
+PAUSA_MINIMA = .09
+
+
 def motivo_descarte(duracoes, janela, limite):
     menor = min(duracoes)
     medida = f"{menor:.2f} s em janela de {janela:.2f} s".replace(".", ",")
@@ -247,6 +251,32 @@ APROVA, COMPARA, REFAZ = .9, .75, .5
 
 # A partir de quantas palavras a frase é julgada pelo reconhecedor, e a partir de quantas é "longa".
 JULGAVEL, LONGA = 3, 6
+
+
+def diagnostico(tomadas, palavras, janela, teto):
+    """Por que um texto tentado não foi o usado. `tomadas`: [(nota de 0 a 1, duração em s)].
+
+    Só diz "não coube" quando é verdade: nenhuma tomada de pronúncia aceitável cabe na
+    janela nem com a aceleração permitida. Se alguma cabia, o motivo foi outro — a
+    pronúncia ficou abaixo de aprovada e um texto seguinte teve tomada aprovada.
+    """
+    def num(v):
+        return f"{v:.2f}".replace(".", ",")
+    if not tomadas:
+        return "nenhuma tomada saiu"
+    boas = [(nota, d) for nota, d in tomadas if nota >= limiar(COMPARA, palavras)]
+    if not boas:
+        return f"pronúncia: a melhor tomada foi entendida em {round(100 * max(nota for nota, _ in tomadas))}%"
+    cabem = [(nota, d) for nota, d in boas if d <= janela * teto]
+    if not cabem:
+        curta = min(d for _, d in boas)
+        return (f"não coube: a tomada mais curta com boa pronúncia tem {num(curta)} s e a janela tem {num(janela)} s "
+                f"(precisaria de {num(curta / janela)}×)")
+    melhor = max(nota for nota, _ in cabem)
+    if melhor < limiar(APROVA, palavras):
+        return (f"preterida: a melhor tomada que cabia ({num(max(d for nota, d in cabem if nota == melhor))} s) foi entendida em "
+                f"{round(100 * melhor)}%, abaixo de aprovada, e outro texto teve tomada aprovada")
+    return "preterida: tinha tomada aprovada que cabia na janela, mas só com o silêncio depois da fala; outro texto encaixou junto com a boca"
 
 
 def limiar(minimo, palavras):
@@ -804,12 +834,20 @@ def executar(a):
                         else 2 if nota >= limiar(REFAZ, tamanho) else 3
                     return (degrau, len(recorte(x_)))
                 (nome, x), dito = min(todas, key=ordem)
-                fala = recorte(x)
+                fala, extras_do_aperto = recorte(x), []
                 proxima = round(linhas[k+1]["start"]*SR) if k + 1 < len(linhas) else total
                 taxa = min(necessaria, max(1., len(fala) / n))
                 cabe_antes = max(1, proxima - round(.08*SR) - ini)
                 if len(fala) / taxa > cabe_antes:
-                    # Último recurso: só para não falar por cima da fala seguinte.
+                    # Ainda entraria na fala seguinte: as pausas de dentro da fala encolhem
+                    # antes de qualquer aceleração a mais ("Por quê? Louca?" tem meio segundo
+                    # de pausa entre as duas perguntas).
+                    justa, tirado = compactar(fala, PAUSA_MINIMA)
+                    if tirado > .02:
+                        fala = justa
+                        extras_do_aperto = [f"Pausas internas encurtadas em {tirado:.2f} s para caber.".replace(".", ",", 1)]
+                        taxa = min(necessaria, max(1., len(fala) / n))
+                if len(fala) / taxa > cabe_antes:
                     taxa = min(necessaria, len(fala) / cabe_antes + .01)
                 fala = dinamica(tempo(fala, taxa) if taxa > 1.005 else fala, g)
                 passa = (ini + len(fala) - fim) / SR
@@ -825,7 +863,8 @@ def executar(a):
                     extras.append(f"Não coube: passa {max(1, round(passa*1000))} ms do tempo da fala.")
                 else:
                     extras.append("Tomada de último recurso. Confira a pronúncia e o encaixe.")
-                if invade > 0:
+                extras += extras_do_aperto
+                if invade > .02:
                     extras.append(f"Conflito: entra {invade:.2f} s na fala seguinte. Revise o texto.".replace(".", ",", 1))
                     r["conflito"] = True
                 if nome in notas and notas[nome] < limiar(COMPARA, len(dito.split())):
@@ -840,14 +879,9 @@ def executar(a):
                     if dito_ == dito:
                         tentados.append(dict(texto=dito_, motivo="usada"))
                         continue
-                    corte_ = limiar(COMPARA, len(dito_.split()))
-                    boas = [len(recorte(x_)) / SR for nome_, x_ in opcoes_ if notas.get(nome_, 1.) >= corte_]
-                    if not opcoes_:
-                        motivo = "nenhuma tomada saiu"
-                    elif not boas:
-                        motivo = f"pronúncia: a melhor tomada foi entendida em {round(100 * max(notas.get(n_, 0) for n_, _ in opcoes_))}%"
-                    else:
-                        motivo = motivo_descarte(boas, n / SR, necessaria)
+                    motivo = diagnostico(
+                        [(notas.get(nome_, 1.), len(recorte(x_)) / SR) for nome_, x_ in opcoes_],
+                        len(dito_.split()), n / SR, necessaria)
                     tentados.append(dict(texto=dito_, motivo=motivo))
                 r["textos_tentados"] = tentados
             medidas_voz = {k_: v for k_, v in audicao.medidas.items() if v}
