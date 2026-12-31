@@ -613,8 +613,8 @@ def executar(a):
                             limpa, tirado = conferente.aparar(x, dito)
                             if tirado > .05:
                                 nota_, ouvido_ = conferente.conferir(limpa, dito)
-                                if nota_ >= notas[nome] - .2:
-                                    x, notas[nome], ouvidos[nome] = limpa, max(nota_, notas[nome]), ouvido_
+                                if nota_ >= notas[nome]:
+                                    x, notas[nome], ouvidos[nome] = limpa, nota_, ouvido_
                                     salvar(pasta/"trechos"/f"{nome}.wav", x)
                                     detalhes[nome]["som_cortado_s"] = round(tirado, 2)
                         detalhes[nome].update(palavras=notas[nome], ouvido=ouvidos[nome])
@@ -788,7 +788,8 @@ def executar(a):
                             detalhes[novo] = dict(detalhes.get(nome_, {}), pausas_encurtadas_s=round(tirado, 2))
                             expressoes[novo] = expressoes.get(nome_, ex)
                             if nome_ in notas:
-                                notas[novo], ouvidos[novo] = notas[nome_], ouvidos[nome_]
+                                notas[novo], ouvidos[novo] = conferente.conferir(y_, dito_)
+                                detalhes[novo].update(palavras=notas[novo], ouvido=ouvidos[novo])
                             if nome_ in casadas:
                                 casadas.add(novo)
                             if nome_ in guiadas:
@@ -960,7 +961,16 @@ def executar(a):
             ini, fim = (round(l[k]*SR) for k in ("start", "end"))
             filtro = filtros.get(r["personagem"])
             if filtro is None or r["id"] not in elegiveis:
-                r["avisos"].append("Timbre mantido. Confira a guia e o personagem.")
+                if not l.get("guia_de_voz", True):
+                    motivo = "guia de voz descartada"
+                elif "guia_inicio" in l:
+                    motivo = "janela redistribuída"
+                elif r["id"] not in elegiveis:
+                    motivo = "guia incompleta ou sobreposta"
+                else:
+                    motivo = "sem filtro confiável para o personagem"
+                r["timbre"] = dict(aplicado=False, motivo=motivo)
+                r["avisos"].append(f"Timbre mantido. Motivo registrado ({motivo}).")
                 r["estado"] = "conferir"
                 continue
             y, dados = ajustar(trilha[ini:fim], original[ini:fim], filtro, l.get("semitons", 0), seguir=seguir)
@@ -984,6 +994,21 @@ def executar(a):
             r["tom_instavel_final"] = oscilacao > OSCILA
             if r["tom_instavel_final"]:
                 r["avisos"].append("Tom instável após o encaixe. Ouça a versão final.")
+                r["estado"] = "conferir"
+    if quant and conferente:
+        for l, r in zip(linhas, relatorio):
+            if not r["audio"] or "passa_da_janela_s" in r:
+                # O fim em outra pista pode coincidir com fala vizinha.
+                continue
+            if not (r.get("taxa", 1) > 1.005 or r.get("timbre", {}).get("aplicado")
+                    or r.get("ultimo_recurso") or r.get("tomada") == "reserva"):
+                continue
+            ini, fim = (round(l[k]*SR) for k in ("start", "end"))
+            nota_final, ouvido_final = conferente.conferir(trilha[ini:fim], r["texto"])
+            r.update(palavras_finais=nota_final, ouvido_final=ouvido_final,
+                     faixa_final=faixa(nota_final, len(r["texto"].split())))
+            if r["faixa_final"] != "aprovada":
+                r["avisos"].append(f"Revise o áudio após o encaixe. O reconhecedor ouviu «{ouvido_final}».")
                 r["estado"] = "conferir"
     if quant:
         trilha += sobras

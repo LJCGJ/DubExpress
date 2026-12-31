@@ -150,16 +150,60 @@ class ProjetoFalso(unittest.TestCase):
         linhas = completo.montar_roteiro(self.projeto, falas, nomes, de=2.5, ate=7)
         self.assertEqual([l["segment_id"] for l in linhas], ["SEG_0003"])
 
-    def test_referencia_vem_da_voz_do_dub_e_quem_fala_pouco_empresta(self):
+    def test_referencia_sintetica_curta_preserva_o_personagem(self):
         _, _, falas, nomes = completo.ler_projeto(self.projeto)
         linhas = completo.montar_roteiro(self.projeto, falas, nomes)
         mapa, avisos = completo.montar_referencias(linhas, self.raiz / "v" / "vozes")
         # Lucia tem 0,9 + 1,5 s; Seu Zé só 0,95 s, abaixo do mínimo de 1,2 s.
         self.assertEqual(mapa["Lucia"], "vozes/Lucia.wav")
-        self.assertEqual(mapa["Seu_Z"], "vozes/Lucia.wav")
+        self.assertEqual(mapa["Seu_Z"], "vozes/Seu_Z.wav")
+        self.assertGreaterEqual(len(motor.ler(self.raiz / "v" / mapa["Seu_Z"])), motor.SR)
         self.assertEqual(len(avisos), 1)
         x = motor.ler(self.raiz / "v" / "vozes" / "Lucia.wav")
         self.assertTrue(1.2 * motor.SR <= len(x) <= 15 * motor.SR)
+
+    def test_reserva_busca_mesmo_voice_id_antes_de_emprestar(self):
+        _, _, falas, nomes = completo.ler_projeto(self.projeto)
+        linhas = completo.montar_roteiro(self.projeto, falas, nomes)
+        linhas += [dict(character_id="Outro"), dict(character_id="Terceiro")]
+        elenco = {c: dict(voice_id=v, gender=g) for c, v, g in
+                  [("Lucia", "v1", "female"), ("Seu_Z", "v2", "male"),
+                   ("Outro", "v2", "male"), ("Terceiro", "v3", "male")]}
+        emergencias = set()
+        mapa, _ = completo.montar_referencias(linhas, self.raiz / "v" / "vozes", elenco, emergencias)
+        self.assertEqual(mapa["Outro"], mapa["Seu_Z"])
+        self.assertEqual(mapa["Terceiro"], mapa["Seu_Z"])
+        self.assertEqual(emergencias, {"Terceiro"})
+
+    def test_fala_curta_mantem_audio_proprio_sem_repetir(self):
+        p = self.projeto / "audio_cache" / "curto.wav"
+        motor.salvar(p, som(600))
+        pasta = self.raiz / "v" / "vozes"
+        completo.montar_referencias([dict(character_id="Figurante", audio_reserva=p)], pasta)
+        x = motor.ler(pasta / "Figurante.wav")
+        self.assertEqual(len(x), motor.SR)
+        self.assertLess(motor.rms(x[round(.65 * motor.SR):]), .0001)
+
+    def test_reconfere_apos_acelerar_sem_apagar_nota_bruta(self):
+        codigo, saida, _ = self.rodar("--de", 5, "--sem-replanejar", "--tomadas", 1,
+                                      "--aceleracao-maxima", 1.2, tomada=lambda t: som(1150), notas=[1., .2])
+        self.assertEqual(codigo, 0)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertEqual((r["palavras"], r["palavras_finais"]), (1., .2))
+        dados = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
+        self.assertEqual(dados["triagem"]["fila"][0]["prioridade"], "P0")
+        md = (saida / "relatorio.md").read_text(encoding="utf-8")
+        self.assertIn("100% | 20%", md)
+        self.assertIn("Ordem de escuta", md)
+
+    def test_fala_incerta_nao_guia_outras_tomadas(self):
+        falas = json.loads((self.projeto / "segments.json").read_text(encoding="utf-8"))
+        falas[0]["speaker_status"] = "uncertain"
+        self.gravar("segments.json", falas)
+        _, saida, _ = self.rodar("--revisar")
+        roteiro = json.loads((saida / "roteiro.json").read_text(encoding="utf-8"))
+        self.assertFalse(roteiro[0]["guia_de_voz"])
+        self.assertEqual(roteiro[0]["guias_recusadas"], ["SEG_0001"])
 
     def test_fluxo_inteiro_sem_video_gera_mixagem_legenda_e_resumo(self):
         codigo, saida, tela = self.rodar("--tomadas", 1, intensas=True)
@@ -170,7 +214,7 @@ class ProjetoFalso(unittest.TestCase):
         self.assertTrue(all(c["estilo"] for c in self.chamadas))
         # Lucia tem 2 s de fala limpa no original: a voz dela vem do vídeo.
         # Seu Zé tem 1 s: fica com a voz do Dub.
-        self.assertEqual({c["ref"] for c in self.chamadas}, {"Lucia.natural.wav", "Lucia.wav"})
+        self.assertEqual({c["ref"] for c in self.chamadas}, {"Lucia.natural.wav", "Seu_Z.wav"})
         self.assertIn("usa a voz do Dub", tela)
         # A mixagem tem a duração do fundo e contém voz e fundo.
         mix = motor.ler(saida / "dublagem.wav")
@@ -246,6 +290,8 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual(codigo, 0)
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual((resumo["voz_de_reserva"], resumo["palavras_em_duvida"]), (1, []))
+        self.assertEqual(resumo["palavras_em_duvida_apos_ajustes"], ["SEG_0003"])
+        self.assertEqual(resumo["triagem"]["fila"][0]["prioridade"], "P0")
 
     def test_sem_reserva_a_fala_em_duvida_entra_com_aviso(self):
         # A voz do Dub para esta fala tem 4 s: não cabe, então não serve de reserva.
@@ -349,7 +395,7 @@ class ProjetoFalso(unittest.TestCase):
     def test_vozes_do_dub_continuam_disponiveis(self):
         codigo, _, _ = self.rodar("--tomadas", 1, "--vozes-do-dub")
         self.assertEqual(codigo, 0)
-        self.assertEqual({c["ref"] for c in self.chamadas}, {"Lucia.wav"})
+        self.assertEqual({c["ref"] for c in self.chamadas}, {"Lucia.wav", "Seu_Z.wav"})
 
     def test_biblioteca_separa_a_voz_normal_da_intensa_e_ignora_fala_suja(self):
         # Quatro falas normais, duas bem mais altas, uma sobreposta e uma de outro personagem.
