@@ -7,6 +7,8 @@ import sys
 
 import numpy as np
 from conferir import analisar
+from interpretacao import Audicao, refinar_entradas
+from cache import contexto_voz
 from motor import ff, ler, salvar, recorte, posicionar, intensidade, SR, rms, blocos, LIMITE, dinamica, tempo, compactar
 
 ESTILOS = {"contido": .36, "natural": .48, "curioso": .56, "tenso": .62, "urgente": .72}
@@ -161,7 +163,7 @@ def referencia_da_fala(perfil, estilo, texto, intensidade_guia):
     return perfil[estilo], estilo
 
 
-def escolher(opcoes, n, guia, limite=LIMITE, ate_o_fim=False):
+def escolher(opcoes, n, guia, limite=LIMITE, ate_o_fim=False, audicao=None):
     resultados, falhas = [], []
     for nome, audio in opcoes:
         try:
@@ -173,10 +175,13 @@ def escolher(opcoes, n, guia, limite=LIMITE, ate_o_fim=False):
             falhas.append(str(e))
     if not resultados:
         raise ValueError(falhas[0] if falhas else "Nenhuma tomada. Forneça WAV ou ative a síntese.")
+    if audicao is not None:
+        custos = audicao.custos([r[1] for r in resultados])
+        resultados = [(c + custos[nome], nome, *resto) for c, nome, *resto in resultados]
     return min(resultados, key=lambda item: item[0])
 
 
-def escolher_com_folga(opcoes, reserva, n, guia, teto, so_na_boca=False):
+def escolher_com_folga(opcoes, reserva, n, guia, teto, so_na_boca=False, audicao=None):
     """Do encaixe mais fiel ao mais tolerante. Para na primeira etapa que serve.
 
     A sincronia com a boca vem antes da velocidade natural:
@@ -201,7 +206,7 @@ def escolher_com_folga(opcoes, reserva, n, guia, teto, so_na_boca=False):
         if not lista:
             continue
         try:
-            resultado = escolher(lista, n, guia, limite, ate_o_fim)
+            resultado = escolher(lista, n, guia, limite, ate_o_fim, audicao)
         except ValueError as e:
             erro = erro or e
             continue
@@ -269,7 +274,7 @@ def faixa(nota, palavras=JULGAVEL):
     return "rejeitada"
 
 
-def selecionar(opcoes, notas, minimo, palavras, n, guia, teto, preferidas=(), fracas=(), casadas=None, vivas=None):
+def selecionar(opcoes, notas, minimo, palavras, n, guia, teto, preferidas=(), fracas=(), casadas=None, vivas=None, audicao=None):
     """Entre as tomadas com a pronúncia pedida, a que melhor encaixa.
 
     A vez é, nesta ordem, das que seguem a fala do ator, das de tom firme e das
@@ -277,8 +282,8 @@ def selecionar(opcoes, notas, minimo, palavras, n, guia, teto, preferidas=(), fr
     Sem notas (sem conferência), todas concorrem.
 
     `casadas`: tomadas gravadas com a referência que a emoção da fala pede (calma com a
-    voz natural, intensa com a voz intensa). Enquanto alguma delas servir, as outras não
-    entram. `vivas`: entre as casadas de uma fala intensa, as de entonação mais variada.
+    voz natural, intensa com a voz intensa). Primeiro as firmes do estilo pedido,
+    depois as demais firmes, por último as instáveis. `vivas`: entre as casadas de uma fala intensa, as de entonação mais variada.
     """
     corte = limiar(minimo, palavras)
     candidatas = [o for o in opcoes if notas.get(o[0], 1.) >= corte] if notas else list(opcoes)
@@ -287,20 +292,26 @@ def selecionar(opcoes, notas, minimo, palavras, n, guia, teto, preferidas=(), fr
     # A mais bem entendida primeiro: em empate de encaixe, é ela que fica.
     candidatas.sort(key=lambda o: -notas.get(o[0], 1.))
     firmes = [o for o in candidatas if o[0] not in fracas]
-    grupos = [[o for o in firmes if o[0] in preferidas], firmes, candidatas]
+    grupos = [[o for o in firmes if o[0] in preferidas], firmes]
     camadas = [grupos]
     if casadas is not None:
         certas = [[o for o in g if o[0] in casadas] for g in grupos]
         camadas = [certas, grupos]
         if vivas:
             camadas.insert(0, [[o for o in g if o[0] in vivas] for g in certas[:2]])
+    # Uma voz que salta de registro só entra se nenhuma firme couber, mesmo com folga.
+    instaveis = [o for o in candidatas if o[0] in fracas]
+    if instaveis:
+        if casadas is not None:
+            camadas.append([[o for o in instaveis if o[0] in casadas]])
+        camadas.append([instaveis])
     erro = None
     for camada in camadas:
         for na_boca in (True, False):
             for grupo in camada:
                 if grupo:
                     try:
-                        return escolher_com_folga(grupo, [], n, guia, teto, so_na_boca=na_boca)
+                        return escolher_com_folga(grupo, [], n, guia, teto, so_na_boca=na_boca, audicao=audicao)
                     except ValueError as err:
                         erro = err
     raise erro
@@ -360,9 +371,10 @@ def executar(a):
         if p.is_relative_to(fonte) and p.is_file():
             guia = p
     original = ler(guia) if guia and not a.roteiro else None
-    if a.ajustar_timbre:
+    seguir = getattr(a, "seguir_melodia", False)
+    if a.ajustar_timbre or seguir:
         if original is None:
-            raise ValueError("--ajustar-timbre exige uma guia de voz isolada.")
+            raise ValueError("--ajustar-timbre ou --seguir-melodia exige uma guia de voz isolada.")
         for linha in linhas:
             valor = linha.get("semitons", 0)
             if valor != "auto" and (type(valor) not in (int, float) or not -2 <= valor <= 2):
@@ -402,6 +414,10 @@ def executar(a):
         from timbre import instavel as medir_tom, variacao as medir_vida
     except ImportError:
         medir_tom = medir_vida = None
+    ancoras = {}
+    identidade = getattr(sintetizador, "identidade", None) if a.neural else None
+    if a.wavs or (a.neural and not getattr(a, "roteiro_revisado", False)):
+        refinar_entradas(linhas, original)
     pasta.mkdir(parents=True)
     json_gravar(pasta/"roteiro.json", linhas)
     total = max(round(l["end"]*SR) for l in linhas)
@@ -425,6 +441,8 @@ def executar(a):
                  estado="roteiro", avisos=[], audio=False)
         if "segmentos_origem" in l:
             r["segmentos_origem"] = l["segmentos_origem"]
+        if "entrada_automatica" in l:
+            r["entrada_automatica"] = l["entrada_automatica"]
         relatorio.append(r)
         avisos = r["avisos"]
         colide = ini < fim_anterior
@@ -520,6 +538,13 @@ def executar(a):
                     reserva = [("reserva", ler(p))]
 
             detalhes = {}
+            ancora = perfil.get("natural") if perfil else None
+            if ancora and identidade and ancora not in ancoras:
+                ancoras[ancora] = identidade(ler(ancora))
+            guia_limpa = fala_original if l.get("guia_de_voz", True) else None
+            audicao = Audicao(guia_limpa, identidade, ancoras.get(ancora))
+            contextos = ({p: contexto_voz(p, guia_limpa) for p in {c[0] for c in configuracoes}}
+                         if a.neural else {})
 
             def gravar(dito, marca, cfg, primeira):
                 """Tomadas de um texto numa configuração (referência, guia). Numera a partir de `primeira`."""
@@ -546,7 +571,8 @@ def executar(a):
                     except ValueError as err:
                         avisos.append(f"{nome} recusada. {err}")
                         continue
-                    detalhes[nome] = dict(texto=dito, referencia=Path(ref_).name if ref_ else None, guiada=guiar)
+                    detalhes[nome] = dict(texto=dito, referencia=Path(ref_).name if ref_ else None,
+                                          contexto_voz=contextos[ref_], guiada=guiar)
                     if ref_ == ref:
                         casadas.add(nome)
                     if conferente:
@@ -578,14 +604,17 @@ def executar(a):
             fracas, medidas, vida = set(), set(), {}
 
             def decidir(opcoes, dito, minimo, teto):
-                if a.neural and medir_tom:
+                for nome_, x_ in opcoes:
+                    audicao.medir(nome_, x_)
+                if medir_tom and (a.neural or guia_limpa is not None):
                     # Tomada que pula de grave para agudo perde a vez para uma de tom firme.
                     for nome_, x_ in opcoes:
                         if nome_ not in medidas:
                             medidas.add(nome_)
-                            if medir_tom(x_) > OSCILA:
+                            if len(x_) >= .09 * SR and medir_tom(x_) > OSCILA:
                                 fracas.add(nome_)
-                            if ex >= FALA_INTENSA:
+                            if (a.neural and ex >= FALA_INTENSA and audicao.curva is None
+                                    and len(x_) >= .09 * SR and blocos(x_)):
                                 vida[nome_] = medir_vida(recorte(x_))
                 # Fala intensa: entre as tomadas com a referência certa, a vez é das que têm
                 # pelo menos três quartos da variação de tom da mais viva.
@@ -601,7 +630,7 @@ def executar(a):
                     minimo = APROVA
                 (c, nome, x, y, info, alertas), extras = selecionar(
                     opcoes, notas, minimo, len(dito.split()), n, g, teto, guiadas, fracas,
-                    casadas if a.neural else None, vivas)
+                    casadas if a.neural else None, vivas, audicao)
                 if nome in fracas:
                     extras = extras + ["Tom instável nesta tomada. Ouça no painel."]
                 return (c, nome, x, y, info, alertas), extras
@@ -633,7 +662,7 @@ def executar(a):
                         erro = erro or err
                     break
                 opcoes = []
-                guardada = melhores.obter(r["personagem"], dito) if melhores else None
+                guardada = melhores.obter(r["personagem"], dito, contextos[ref]) if melhores else None
                 if guardada:
                     # A escolhida numa rodada anterior concorre com as novas, com a nota medida de novo.
                     nome_ = f"{i}{marca}_anterior"
@@ -641,8 +670,8 @@ def executar(a):
                     opcoes.append((nome_, guardada[0]))
                     todas.append((opcoes[-1], dito))
                     detalhes[nome_] = dict(texto=dito, referencia=guardada[1].get("referencia"),
-                                           guiada=bool(guardada[1].get("guiada")), anterior=True)
-                    if ref and guardada[1].get("referencia") == Path(ref).name:
+                                           contexto_voz=contextos[ref], guiada=bool(guardada[1].get("guiada")), anterior=True)
+                    if ref:
                         casadas.add(nome_)
                     expressoes[nome_] = ex
                     if guardada[1].get("guiada"):
@@ -654,7 +683,9 @@ def executar(a):
                             # Continua aprovada, cabe e foi gravada com a referência que a
                             # emoção da fala pede: não precisa gerar nada.
                             if nome_ in casadas:
-                                achou = decidir(opcoes, dito, APROVA, a.aceleracao_maxima), dito
+                                escolha = decidir(opcoes, dito, APROVA, a.aceleracao_maxima)
+                                if nome_ not in fracas:
+                                    achou = escolha, dito
                         except ValueError:
                             pass
                 novas_ate = len(opcoes)
@@ -819,17 +850,21 @@ def executar(a):
                         motivo = motivo_descarte(boas, n / SR, necessaria)
                     tentados.append(dict(texto=dito_, motivo=motivo))
                 r["textos_tentados"] = tentados
+            medidas_voz = {k_: v for k_, v in audicao.medidas.items() if v}
+            if medidas_voz:
+                r["interpretacoes"] = medidas_voz
             if detalhes:
                 r["tomadas"] = detalhes
                 r["configuracoes_tentadas"] = len({(d["referencia"], d["guiada"]) for d in detalhes.values()})
             if nome in detalhes:
                 r["referencia"] = detalhes[nome]["referencia"]
+                r["contexto_voz"] = detalhes[nome]["contexto_voz"]
                 if detalhes[nome].get("anterior"):
                     r["tomada_de_rodada_anterior"] = True
                 elif melhores and not info.get("ultimo_recurso"):
                     melhores.guardar(r["personagem"], r["texto"], pasta/"trechos"/f"{nome}.wav",
                                      palavras=notas.get(nome), referencia=detalhes[nome]["referencia"],
-                                     guiada=detalhes[nome]["guiada"], origem=pasta.name)
+                                     contexto=r["contexto_voz"], guiada=detalhes[nome]["guiada"], origem=pasta.name)
             if nome in notas:
                 r["faixa"] = faixa(notas[nome], len(r["texto"].split()))
             if a.neural:
@@ -881,7 +916,7 @@ def executar(a):
         except (ValueError, RuntimeError, OSError) as err:
             r["estado"] = "pendente"
             avisos.append(str(err))
-    if quant and a.ajustar_timbre:
+    if quant and (a.ajustar_timbre or seguir):
         filtros, elegiveis = perfis(linhas, relatorio, trilha, original)
         for l, r in zip(linhas, relatorio):
             if not r["audio"] or "passa_da_janela_s" in r:
@@ -894,7 +929,7 @@ def executar(a):
                 r["avisos"].append("Timbre mantido. Confira a guia e o personagem.")
                 r["estado"] = "conferir"
                 continue
-            y, dados = ajustar(trilha[ini:fim], original[ini:fim], filtro, l.get("semitons", 0))
+            y, dados = ajustar(trilha[ini:fim], original[ini:fim], filtro, l.get("semitons", 0), seguir=seguir)
             r["timbre"] = dados
             if not dados["aplicado"]:
                 r["avisos"].append(dados["motivo"])
@@ -902,6 +937,20 @@ def executar(a):
                 continue
             trilha[ini:fim] = y
             salvar(pasta/"trechos"/f"{r['id']}_depois.wav", y)
+    if quant and medir_tom and (a.neural or a.wavs):
+        # O encaixe e a equalização também podem alterar a estabilidade medida.
+        for l, r in zip(linhas, relatorio):
+            if not r["audio"] or "passa_da_janela_s" in r or r.get("fim_ms", 0) < 90:
+                continue
+            ini, fim = (round(l[k]*SR) for k in ("start", "end"))
+            if fim-ini < .09 * SR:
+                continue
+            oscilacao = medir_tom(trilha[ini:fim])
+            r["oscilacao_final"] = round(oscilacao, 4)
+            r["tom_instavel_final"] = oscilacao > OSCILA
+            if r["tom_instavel_final"]:
+                r["avisos"].append("Tom instável após o encaixe. Ouça a versão final.")
+                r["estado"] = "conferir"
     if quant:
         trilha += sobras
         pico = max(1., float(np.max(np.abs(trilha)))/.97)
@@ -939,6 +988,8 @@ def parser():
     p.add_argument("--vozes", type=Path, help="Mapa de referências próprio ou autorizado")
     p.add_argument("--autorizo-vozes", action="store_true")
     p.add_argument("--tomadas", type=int, choices=[1, 2, 3], default=2)
+    p.add_argument("--seguir-melodia", action="store_true",
+                   help="Ativa o ajuste de timbre e aproxima a subida ou descida do tom da guia")
     p.add_argument("--ajustar-timbre", action="store_true",
                    help="Equalização por personagem usando a guia de voz isolada")
     p.add_argument("--modelo-onnx", type=Path, help="Pasta local do Chatterbox Multilingual ONNX (CPU)")

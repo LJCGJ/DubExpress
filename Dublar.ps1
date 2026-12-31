@@ -30,6 +30,7 @@ param(
     # Opcional, com -ModeloTexto: segundo modelo GGUF, maior, so para as falas problematicas e as intensas.
     [Parameter(ParameterSetName='Dublar')][string]$ModeloTextoMaior,
     [Parameter(ParameterSetName='Dublar')][string]$Direcao,
+    [Parameter(ParameterSetName='Dublar')][switch]$SeguirMelodia,
     [switch]$Offline
 )
 
@@ -39,6 +40,7 @@ if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
     throw 'Esta entrada requer Windows x64.'
 }
 if ($PSCmdlet.ParameterSetName -eq 'Dublar') {
+    if ($SeguirMelodia -and -not $Completo) { throw 'Use -SeguirMelodia com -Completo.' }
     if ($Direcao -and (-not $Completo -or -not (Test-Path -LiteralPath $Direcao -PathType Leaf))) {
         throw 'Use -Direcao com -Completo e um JSON local existente.'
     }
@@ -173,6 +175,7 @@ function Executar-Completo([string]$Projeto, [string]$Destino, [string]$Origem) 
         }
         Write-Host 'A traducao sera revisada com o contexto da cena. Conte cerca de 10 segundos por fala.'
     }
+    if ($SeguirMelodia) { $extras += @('--seguir-melodia') }
     if ($Direcao) { $extras += @('--direcao', (Resolve-Path -LiteralPath $Direcao).Path) }
     Write-Host 'Interpretando as falas. Em CPU, conte varios segundos por fala.'
     & $py $programa $Projeto $Destino --modelo-onnx $voz --video $Origem @extras | Out-Host

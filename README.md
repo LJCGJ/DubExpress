@@ -1,5 +1,46 @@
 # DubExpress 0.1 • laboratório local de dublagem
 
+## Rodada 30 • escolha de tomadas e sincronia
+
+No modo completo, a R30 compara cada tomada com a referência natural do personagem
+usando o vetor de locutor do ONNX. Também mede a subida e a descida do tom em
+cinco partes da fala. Entre as candidatas que passam pela mesma etapa de pronúncia,
+estabilidade e encaixe, essas medidas ajudam a escolher a interpretação. Sem
+medida confiável para todas as opções da etapa, o critério correspondente fica
+de fora. A similaridade é uma comparação entre vetores. Ela não mede o sotaque.
+
+- Uma pausa interna pode ceder até 220 ms, mantendo pelo menos 80 ms antes do
+  próximo bloco. Se a frase precisar ser encaixada por inteiro, confira o aviso.
+- Com guia isolada, a R30 procura ruídos breves seguidos de uma pausa longa e
+  fala concentrada no fim da janela. Quando há atividade forte antes da pausa,
+  o modo completo exige confirmação do inglês pelo reconhecedor local.
+  O ajuste de entrada preserva as marcações de direção e os roteiros já revisados.
+- A escolha em cache passa a considerar o conteúdo da referência e da guia da
+  fala. Uma tomada antiga sem essa identificação deixa de concorrer quando a
+  rodada usa uma referência identificada. O cache de síntese continua disponível.
+- A conferência mede a estabilidade novamente depois do encaixe. Sem reconhecimento
+  de palavras, o campo `entendimento_medio` fica nulo no resumo.
+
+### Testar a melodia da fala
+
+O ajuste extra é opcional. Em uma máquina Windows que já tenha o modo completo preparado,
+use a opção abaixo para executar sem downloads.
+
+~~~powershell
+.\Dublar.ps1 -Video "D:\Videos\cena.mp4" -TesteSegundos 60 -Completo -SeguirMelodia -Offline
+~~~
+
+No Python, use `--seguir-melodia` com `completo.py` ou com `dub.py --guia` e as
+dependências de `requirements-timbre.txt`. A opção ativa a equalização e aplica uma
+inclinação gradual de até 1,5 semitom para cada lado. O deslocamento somado à
+transposição não passa de dois semitons em cada extremo. O ajuste só entra se a
+diferença média de contorno cair pelo menos 0,1 semitom na ressíntese, antes da
+equalização. Compare de ouvido com a execução sem essa opção.
+
+O relatório separa a medida da tomada, a mudança de melodia e os alertas da
+voz final. Os avisos de tom também podem refletir uma pergunta ou um grito.
+Confirme a pronúncia, a intenção e a voz em contexto.
+
 ## Rodada 29 • direção e comparação de dublagens
 
 A R29 oferece dois caminhos. O modo completo interpreta um vídeo novo e aceita

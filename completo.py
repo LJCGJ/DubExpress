@@ -188,7 +188,7 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
             f.setdefault("texto_do_dub", linha["target_text"])
             f["revisao"] = (f.get("revisao") + " + " if f.get("revisao") else "") + "português"
             linha["target_text"] = certo
-        for chave in ("alternativas", "texto_do_dub", "personagem_anterior", "revisao", "segmentos_origem",
+        for chave in ("entrada_automatica", "alternativas", "texto_do_dub", "personagem_anterior", "revisao", "segmentos_origem",
                       "alternativas_conferidas", "perdas_de_sentido", "modelo_do_texto", "avaliacao_por_texto"):
             if f.get(chave) or (chave in ("alternativas_conferidas", "perdas_de_sentido") and chave in f):
                 linha[chave] = f[chave]
@@ -917,6 +917,8 @@ def mixar(pasta, fundo, guia, video, linhas, relatorio):
 
 def resumo(relatorio, avisos_voz):
     falas = [r for r in relatorio if r["audio"]]
+    notas = [r["palavras"] for r in falas if r.get("palavras") is not None]
+
     def tem(r, trecho):
         return any(trecho in a for a in r["avisos"])
     return dict(
@@ -925,10 +927,13 @@ def resumo(relatorio, avisos_voz):
         interpretadas=sum(1 for r in falas if not tem(r, "Voz de reserva")),
         entonacao_guiada=sum(1 for r in falas if r.get("entonacao_guiada")),
         voz_de_reserva=sum(1 for r in falas if tem(r, "Voz de reserva")),
-        usam_silencio=sum(1 for r in falas if tem(r, "Usa o silêncio")),
+        usam_silencio=sum(1 for r in falas if tem(r, "Usa o silêncio") or tem(r, "Usa parte do silêncio")),
+        entradas_ajustadas=[r["id"] for r in falas if r.get("entrada_automatica")],
+        melodia_ajustada=[r["id"] for r in falas if "inclinacao_st" in r.get("timbre", {})],
+        tom_instavel_final=[r["id"] for r in falas if r.get("tom_instavel_final")],
         aceleradas_alem_de_1_08=sum(1 for r in falas if r.get("taxa", 1) > LIMITE + .001),
         maior_aceleracao=max((r.get("taxa", 1) for r in falas), default=1),
-        palavras_conferidas=sum(1 for r in falas if "palavras" in r),
+        palavras_conferidas=len(notas),
         palavras_em_duvida=[r["id"] for r in falas if tem(r, "O reconhecedor ouviu")],
         encurtadas=[r["id"] for r in falas if "texto_original" in r],
         nao_couberam=[r["id"] for r in falas if "passa_da_janela_s" in r],
@@ -936,7 +941,7 @@ def resumo(relatorio, avisos_voz):
         faixas={f: sum(1 for r in falas if r.get("faixa") == f) for f in ("aprovada", "comparada", "mediana", "rejeitada")},
         tomadas_geradas=sum(len(r.get("tomadas", {})) for r in relatorio),
         de_rodada_anterior=[r["id"] for r in falas if r.get("tomada_de_rodada_anterior")],
-        entendimento_medio=round(float(np.mean([r["palavras"] for r in falas if r.get("palavras") is not None] or [1.])), 3),
+        entendimento_medio=round(float(np.mean(notas)), 3) if notas else None,
         entendidas_por_inteiro=sum(1 for r in falas if (r.get("palavras") or 0) >= .99),
         avisos_de_voz=avisos_voz)
 
@@ -961,6 +966,17 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
              f"{len(dados['nao_couberam'])} passando do tempo, {len(dados['conflitos'])} em conflito com a fala seguinte, "
              f"{len(dados['pendentes'])} sem dublagem.", ""]
     por_id = {l["segment_id"]: l for l in linhas}
+    texto += tabela("Entradas ajustadas pela voz", ["Fala", "Antes (s)", "Nova janela (s)", "Sinal principal (s)"],
+                    [(r["id"], e["anterior"], e["nova"], e["sinal_principal"]) for r in falas
+                     if (e := r.get("entrada_automatica"))], "Nenhuma.")
+    texto += tabela("Interpretação escolhida", ["Fala", "Tomada", "Erro de entonação (semitons)", "Similaridade de voz"],
+                    [(r["id"], r["tomada"], m.get("erro_contorno_st", "—"), m.get("similaridade_voz", "—"))
+                     for r in falas if (m := r.get("interpretacoes", {}).get(r.get("tomada")))],
+                    "Sem medidas disponíveis.")
+    texto += tabela("Melodia ajustada", ["Fala", "Inclinação (st)", "Erro antes (st)", "Erro depois (st)"],
+                    [(r["id"], t["inclinacao_st"], t["erro_antes_st"], t["erro_depois_st"])
+                     for r in falas if "inclinacao_st" in (t := r.get("timbre") or {})],
+                    "Nenhum ajuste de melodia.")
     texto += tabela("Conferir a ordem das falas", ["Tempo", "Fala", "Motivo"],
                     [(hora(l["start"]), l["segment_id"], "Perguntas muito próximas. Confira se há uma interrupção.")
                      for l in linhas if (l.get("source_text") or "").count("?") > 1
@@ -1129,6 +1145,8 @@ def rodar(a):
         raise ValueError("O projeto não tem a voz separada do fundo. Rode o Dub no nível médio ou alto.")
 
     trocas, mudancas, recusas_de_texto, desempenho = {}, {}, {}, {}
+    if getattr(a, "seguir_melodia", False) and a.sem_timbre:
+        raise ValueError("--seguir-melodia exige o ajuste de timbre.")
     if a.roteiro and a.direcao:
         raise ValueError("Escolha --roteiro ou --direcao.")
     if a.roteiro:
@@ -1164,6 +1182,19 @@ def rodar(a):
         if a.direcao:
             from direcao import aplicar
             falas = aplicar(falas, nomes, json_ler(a.direcao), len(original) / SR)
+        from interpretacao import refinar_entradas
+        # Carrega o reconhecedor apenas se houver uma entrada ambígua.
+        reconhecedor = None
+
+        def ouvir_ingles(x):
+            nonlocal reconhecedor
+            if reconhecedor is None:
+                local = conferencia(a)
+                reconhecedor = conferir.Conferente(local) if local else False
+            return reconhecedor.ouvir(x, idioma="en") if reconhecedor else ""
+
+        refinar_entradas(falas, original, ouvir_ingles)
+        reconhecedor = None
         # As referências de voz saem das falas como o Dub as cortou; o roteiro, das frases inteiras.
         falas_do_dub = copy.deepcopy(falas)
         juntadas = juntar_frases(falas)
@@ -1282,8 +1313,9 @@ def rodar(a):
         for rodada in a.anteriores:
             print(f"Aproveitadas de {rodada.name}: {Melhores(guardadas).importar_rodada(rodada)} tomada(s).")
     argumentos = dict(
-        fonte=a.roteiro, saida=pasta, neural=True, roteiro=False, wavs=None, limite=None,
+        fonte=a.roteiro, saida=pasta, neural=True, roteiro_revisado=True, roteiro=False, wavs=None, limite=None,
         video=None, guia=guia, vozes=vozes, autorizo_vozes=True, tomadas=a.tomadas,
+        seguir_melodia=getattr(a, "seguir_melodia", False),
         ajustar_timbre=timbre_disponivel(a), modelo_onnx=a.modelo_onnx, device="cpu",
         entonacao=a.entonacao or not (a.sem_entonacao or a.vozes_do_dub), aceleracao_maxima=a.aceleracao_maxima,
         cache=None if a.sem_cache else (a.cache or pasta.with_name("cache-de-tomadas")),
@@ -1380,6 +1412,8 @@ def parser():
     p.add_argument("--sem-conferencia", action="store_true", help="Não conferir as palavras de cada tomada")
     p.add_argument("--vozes-do-dub", action="store_true",
                    help="Usar as vozes sintéticas do Dub em vez de clonar as vozes do vídeo")
+    p.add_argument("--seguir-melodia", action="store_true",
+                   help="Aproxima suavemente a subida ou descida do tom da voz original")
     p.add_argument("--sem-timbre", action="store_true",
                    help="Não aproximar o tom e a cor da voz dos da fala original")
     p.add_argument("--de", type=float, metavar="S", help="Só as falas a partir deste segundo")

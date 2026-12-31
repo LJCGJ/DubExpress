@@ -113,7 +113,7 @@ class Conferente:
             raise ValueError(f"Reconhecedor ausente em {pasta}. Rode: python completo.py --baixar-modelo")
         self.modelo = WhisperModel(str(pasta), device="cpu", compute_type="int8", cpu_threads=threads)
 
-    def ouvir(self, x):
+    def ouvir(self, x, idioma="pt"):
         """Texto reconhecido num áudio mono a 24 kHz."""
         dados = ff("-f", "f32le", "-ar", SR, "-ac", 1, "-i", "-", "-ar", 16000, "-f", "f32le", "-",
                    dados=np.asarray(x, "<f4").tobytes())
@@ -122,7 +122,7 @@ class Conferente:
             return ""
         # Meio segundo de silêncio em volta: o reconhecedor erra menos no começo e no fim.
         audio = np.concatenate([np.zeros(8000, "f"), audio, np.zeros(8000, "f")])
-        trechos, _ = self.modelo.transcribe(audio, language="pt", beam_size=1,
+        trechos, _ = self.modelo.transcribe(audio, language=idioma, beam_size=1,
                                             condition_on_previous_text=False, without_timestamps=True)
         return " ".join(t.text.strip() for t in trechos)
 

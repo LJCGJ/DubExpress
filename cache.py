@@ -54,6 +54,16 @@ class ComCache:
         return getattr(self.sintetizador, nome)
 
 
+def contexto_voz(ref, guia):
+    """Uma tomada escolhida só vale para a gravação e a interpretação de origem."""
+    if not ref and guia is None:
+        return None
+    chave = hashlib.sha256((_resumo_do_arquivo(ref) if ref else "incluida").encode())
+    if guia is not None:
+        chave.update(np.asarray(guia, dtype="<f4").tobytes())
+    return chave.hexdigest()
+
+
 class Melhores:
     """A melhor tomada já escolhida para cada fala, de uma rodada para a outra.
 
@@ -69,11 +79,14 @@ class Melhores:
         self.dados = json.loads(self.indice.read_text(encoding="utf-8")) if self.indice.is_file() else {}
 
     @staticmethod
-    def chave(personagem, texto):
-        return hashlib.sha256(f"{personagem}\x1f{texto.strip()}".encode("utf-8")).hexdigest()[:32]
+    def chave(personagem, texto, contexto=None):
+        base = f"{personagem}\x1f{texto.strip()}"
+        if contexto:
+            base += "\x1f" + contexto
+        return hashlib.sha256(base.encode("utf-8")).hexdigest()[:32]
 
-    def obter(self, personagem, texto):
-        c = self.chave(personagem, texto)
+    def obter(self, personagem, texto, contexto=None):
+        c = self.chave(personagem, texto, contexto)
         arquivo = self.pasta / f"{c}.wav"
         if c in self.dados and arquivo.is_file():
             return ler(arquivo), self.dados[c]
@@ -81,7 +94,7 @@ class Melhores:
 
     def guardar(self, personagem, texto, arquivo, **meta):
         """Guarda se for a primeira ou se não for pior que a guardada. Devolve se guardou."""
-        c = self.chave(personagem, texto)
+        c = self.chave(personagem, texto, meta.get("contexto"))
         antiga = self.dados.get(c)
         # Empate fica com a guardada: só entra o que for melhor, para a fala não ficar mudando.
         if antiga and (antiga.get("palavras") or 0) >= (meta.get("palavras") or 0) and (self.pasta / f"{c}.wav").is_file():
@@ -111,5 +124,5 @@ class Melhores:
             if r.get("audio") and arquivo.is_file() and "passa_da_janela_s" not in r:
                 entrou += self.guardar(r["personagem"], r["texto"], arquivo, palavras=r.get("palavras"),
                                        referencia=r.get("referencia"), guiada=bool(r.get("entonacao_guiada")),
-                                       origem=pasta.name)
+                                       contexto=r.get("contexto_voz"), origem=pasta.name)
         return entrou

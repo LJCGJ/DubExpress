@@ -166,31 +166,46 @@ def encaixar(x, n, guia=None, limite=LIMITE):
 
 
 def posicionar(x, n, guia=None, limite=LIMITE, ate_o_fim=False):
-    """`ate_o_fim` deixa a fala usar o silêncio que sobra na janela depois da voz da guia."""
+    """`ate_o_fim` deixa a fala usar as pausas e o silêncio final da guia."""
     src = blocos(x, pausa=24)
     alvo = blocos(guia, pausa=24) if guia is not None else []
     avisos = []
     if guia is not None and not alvo:
         avisos.append("Guia sem voz detectável")
     a, b = (alvo[0][0], alvo[-1][1]) if alvo else (0, n)
-    if ate_o_fim and alvo and n > b:
-        b = n
-        avisos.append("Usa o silêncio depois da fala original.")
-        pares = [((0, len(x)), (a, b))]
-    elif len(src) == len(alvo) and len(src) > 1:
+    if len(src) == len(alvo) and len(src) > 1:
         pares = list(zip(src, alvo))
+        if ate_o_fim:
+            # Cada bloco pode avançar até 220 ms, deixando pelo menos 80 ms
+            # antes do próximo. Nenhum início de referência é empurrado.
+            flexiveis = []
+            for k, ((u, v), (i, j)) in enumerate(pares):
+                teto = alvo[k+1][0] - round(.08*SR) if k+1 < len(alvo) else n
+                novo = max(j, min(teto, j + round(.22*SR), i + v - u))
+                flexiveis.append(((u, v), (i, novo)))
+            if all(v-u <= limite*(j-i) for (u, v), (i, j) in flexiveis):
+                if flexiveis != pares:
+                    avisos.append("Usa parte do silêncio entre blocos ou ao final da fala.")
+                pares = flexiveis
+            else:
+                pares = [((0, len(x)), (a, n))]
+                avisos.append("Encaixe da frase inteira. Confira as pausas internas.")
+    elif ate_o_fim and alvo and n > b:
+        avisos.append("Usa o silêncio depois da fala original.")
+        pares = [((0, len(x)), (a, n))]
     else:
         if alvo and len(src) != len(alvo):
             avisos.append("Pausas diferentes. Confira ou divida a fala.")
         pares = [((0, len(x)), (a, b))]
     out = np.zeros(n, dtype="f")
-    usadas, inicios, fins = [], [], []
+    usadas, inicios, fins, folgas = [], [], [], []
     for (u, v), (i, j) in pares:
         ref = guia[i:j] if alvo else None
         y, taxa = encaixar(x[u:v], j-i, ref, limite)
         # Distribua uma pequena parte da sobra sem atrasar outras falas.
         # A folga original continua sendo usada para comparar tomadas.
         folga = j - i - len(y)
+        folgas.append(folga)
         atraso = min(round(.06 * SR), round(.35 * folga)) if alvo else 0
         inicio = i + atraso
         out[inicio:inicio+len(y)] = y
@@ -200,6 +215,6 @@ def posicionar(x, n, guia=None, limite=LIMITE, ate_o_fim=False):
         if j-i-len(y) > max(.22*SR, .15*(j-i)):
             avisos.append("Termina cedo. Confira a intenção e as pausas.")
     info = dict(taxa=round(max(usadas), 4), blocos=len(pares), inicio_ms=round(inicios[0]*1000/SR),
-                folga_ms=round(folga*1000/SR), fim_ms=round(fins[-1]*1000/SR))
+                folga_ms=round(sum(folgas)*1000/SR), fim_ms=round(fins[-1]*1000/SR))
     return out, info, list(dict.fromkeys(avisos))
 

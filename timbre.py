@@ -6,6 +6,7 @@ from scipy import signal
 from scipy.ndimage import gaussian_filter1d
 
 from motor import SR
+from interpretacao import contorno
 
 
 def _tom(x):
@@ -62,17 +63,41 @@ def equalizacao(original, dublado):
     return signal.firwin2(513, np.r_[0, freq, SR / 2], np.r_[1, 10**(ganho/20), 1], fs=SR)
 
 
-def _transpor(x, semitons):
-    # Move a curva inteira mantendo a variação melódica da tomada em português.
+def _transpor(x, semitons, inclinacao=0.):
+    # Uma única ressíntese. A inclinação vai de -i a +i ao longo dos pontos sonoros.
     som = pm.Sound(x, SR)
     manipulacao = call(som, "To Manipulation", .01, 70, 500)
     curva = call(manipulacao, "Extract pitch tier")
     call(curva, "Multiply frequencies", 0., som.duration, 2**(semitons / 12))
+    pontos = call(curva, "Get number of points")
+    if inclinacao and pontos > 1:
+        call(curva, "Formula", f"self * 2^(({inclinacao:.6f}) * (2*(col-1)/{pontos-1}-1) / 12)")
     call([manipulacao, curva], "Replace pitch tier")
     return call(manipulacao, "Get resynthesis (overlap-add)").values[0].copy()
 
 
-def ajustar(x, guia, filtro=None, semitons=0):
+def _seguir(x, guia, delta):
+    """Acompanha somente a tendência, sem impor as sílabas de outro idioma."""
+    atual, alvo = contorno(x), contorno(guia)
+    if atual is None or alvo is None:
+        return None, {}
+    eixo = np.linspace(-1., 1., 5)
+    limite = min(1.5, 2. - abs(delta))
+    ganho = float(np.clip(.5 * ((alvo-atual) @ eixo) / (eixo @ eixo), -limite, limite))
+    if abs(ganho) < .35:
+        return None, {}
+    y = _transpor(x, delta, ganho)
+    if len(y) != len(x) or not np.isfinite(y).all():
+        return None, {}
+    depois = contorno(y)
+    antes = float(np.mean(np.abs(atual-alvo)))
+    if depois is None or float(np.mean(np.abs(depois-alvo))) >= antes - .1:
+        return None, {}
+    return y, dict(inclinacao_st=round(ganho, 2), erro_antes_st=round(antes, 2),
+                   erro_depois_st=round(float(np.mean(np.abs(depois-alvo))), 2))
+
+
+def ajustar(x, guia, filtro=None, semitons=0, seguir=False):
     """Retorna áudio de mesma duração e um diagnóstico. A guia deve ser só de um falante."""
     def manter(motivo):
         return x.copy(), {"aplicado": False, "motivo": motivo}
@@ -96,9 +121,11 @@ def ajustar(x, guia, filtro=None, semitons=0):
         delta = float(semitons)
     if filtro is None:
         filtro = equalizacao(guia, x)
-    if not delta and filtro is None:
-        return manter("Sem ajuste seguro")
-    y = _transpor(x, delta) if delta else x.astype(float)
+    y, tendencia = _seguir(x, guia, delta) if seguir else (None, {})
+    if y is None:
+        if not delta and filtro is None:
+            return manter("Sem ajuste seguro")
+        y = _transpor(x, delta) if delta else x.astype(float)
     if filtro is not None:
         y = signal.fftconvolve(y, filtro, mode="same")
     if len(y) != len(x) or not np.isfinite(y).all() or np.std(y) < 1e-6:
@@ -112,7 +139,7 @@ def ajustar(x, guia, filtro=None, semitons=0):
     y *= min(np.linalg.norm(x) / np.linalg.norm(y), .98 / np.max(np.abs(y)))
     return y.astype("f"), dict(aplicado=True, semitons=round(delta, 2),
                                f0_guia_hz=round(alvo, 1), f0_antes_hz=round(atual, 1),
-                               equalizacao=filtro is not None)
+                               equalizacao=filtro is not None, **tendencia)
 
 
 def perfis(linhas, relatorio, trilha, original):
@@ -125,7 +152,8 @@ def perfis(linhas, relatorio, trilha, original):
         proximo = round(linhas[i+1]["start"] * SR) if i+1 < len(linhas) else fim
         conflito = ini < anterior or fim > proximo or l.get("overlapped")
         anterior = max(anterior, fim)
-        if conflito or not r["audio"] or not r["personagem"] or fim > len(original):
+        if (conflito or not r["audio"] or not r["personagem"] or fim > len(original)
+                or not l.get("guia_de_voz", True) or "guia_inicio" in l or "passa_da_janela_s" in r):
             continue
         elegiveis.add(r["id"])
         grupos.setdefault(r["personagem"], []).append((ini, fim))
