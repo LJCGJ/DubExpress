@@ -1,5 +1,33 @@
 # DubExpress 0.1 • laboratório local de dublagem
 
+## Rodada 31 • elenco e revisão técnica
+
+O modo completo continua aceitando um vídeo novo sem direção manual. A R31
+confere a diferença entre os dois melhores candidatos antes de trocar o dono
+de uma fala pela voz. Uma disputa com diferença menor que 0,05 fica marcada
+para revisão. Falas simultâneas, inclusive intervalos contidos em falas longas,
+ficam fora das referências originais. Um locutor incerto só fornece guia de
+interpretação quando revisado ou confirmado com margem pela comparação vocal.
+
+Quando falta fala original limpa, o programa consulta o `voice_id` do Dub.
+Prefere uma amostra sintética própria de pelo menos 1,2 s, seguida de uma
+amostra suficiente da mesma voz cadastrada. Pode usar uma amostra sintética
+curta a partir de 0,5 s, completando com silêncio até o mínimo de 1 s do
+modelo. Esse recurso não se aplica à clonagem da voz original. Sem material
+da voz cadastrada, a referência de emergência ainda pode ser de outra pessoa
+e recebe prioridade P0 na revisão. Confira o elenco antes de publicar.
+
+- `relatorio.md` traz cobertura por personagem, ordem de escuta, evidências e testes sugeridos.
+- `resumo.json` inclui `triagem.personagens`, `triagem.fila` e `palavras_em_duvida_apos_ajustes`.
+- Com conferência ativa, as tomadas com pausas compactadas são reconhecidas novamente.
+  Falas aceleradas, com ajuste de timbre aplicado, de reserva ou de último recurso
+  passam por nova conferência antes da mixagem, exceto quando o fim está em outra pista.
+  Isso pode aumentar o tempo de execução. A nota da tomada continua separada da nota
+  após os ajustes. A ausência desta segunda nota significa que a fala não foi reconferida.
+
+Consulte o [guia de avaliação e diagnóstico](docs/avaliacao-de-dublagem.md) para comparar
+rodadas e reproduzir problemas de voz, atuação, tradução e sincronização.
+
 ## Rodada 30 • escolha de tomadas e sincronia
 
 No modo completo, a R30 compara cada tomada com a referência natural do personagem
