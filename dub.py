@@ -930,6 +930,10 @@ def executar(a):
             # Só a montagem bem-sucedida ocupa a janela. Uma recusa não bloqueia a próxima.
             fim_anterior = fim
             r.update(info, tomada=nome, bruto_ms=round(len(x)*1000/SR), audio=True)
+            if a.neural and para_a_voz(r["texto"]) != r["texto"]:
+                # O que a voz recebeu não é o que a legenda mostra ("tô" é dito "estou").
+                r["texto_para_a_voz"] = para_a_voz(r["texto"])
+                avisos.append(f"A voz recebeu «{r['texto_para_a_voz']}»: o modelo não diz a forma falada.")
             if a.neural and nome in detalhes:
                 # Compatibilidade emocional: a referência usada é a que a intensidade pede?
                 # E quanto o tom da tomada varia, ao lado do quanto varia o do ator.

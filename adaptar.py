@@ -388,12 +388,15 @@ def aceitavel(proposta, ingles, vizinhas=(), completa=False):
 
 
 class Adaptador:
-    def __init__(self, modelo, guardar=None, threads=None, modo=None):
+    def __init__(self, modelo, guardar=None, threads=None, modo=None, camadas_gpu=0):
         self.arquivo = Path(modelo)
         if not self.arquivo.is_file():
             raise ValueError(f"Modelo de texto ausente: {modelo}")
         # O modelo só entra na memória na primeira pergunta que não está no cache.
         self._llm, self.threads, self.perguntas, self.segundos = None, threads, 0, 0.
+        # Quantas camadas do modelo vão para a placa de vídeo (-1: todas). Exige um
+        # llama-cpp-python compilado com suporte à placa; sem ele, o valor é ignorado.
+        self.camadas_gpu = camadas_gpu
         # "intencao" ou "revisao"; sem escolha, decide o tamanho do modelo.
         self.modo = modo or ("intencao" if self.arquivo.stat().st_size >= GRANDE else "revisao")
         self.sistema = SISTEMA if self.modo == "intencao" else SISTEMA_REVISAO
@@ -406,7 +409,7 @@ class Adaptador:
             from llama_cpp import Llama
             import os
             self._llm = Llama(str(self.arquivo), n_ctx=4096, n_threads=self.threads or max(1, (os.cpu_count() or 2)),
-                              verbose=False, seed=7)
+                              n_gpu_layers=self.camadas_gpu, verbose=False, seed=7)
         return self._llm
 
     def fechar(self):

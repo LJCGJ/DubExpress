@@ -63,7 +63,7 @@ class ProjetoFalso(unittest.TestCase):
     def rodar(self, *opcoes, tomada=None, notas=None, saida="saida", intensas=False):
         saida = self.raiz / saida
         # A prova das vozes de referência fica de fora: ela gastaria as notas simuladas.
-        a = completo.parser().parse_args([str(self.projeto), str(saida), "--sem-prova", *map(str, opcoes)])
+        a = completo.parser().parse_args([str(self.projeto), str(saida), "--sem-prova", "--sem-alinhamento", *map(str, opcoes)])
         self.chamadas = []
 
         def gerar(texto, ref, expressao, destino, seed, estilo=None):

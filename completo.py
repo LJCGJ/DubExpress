@@ -135,7 +135,9 @@ def juntar_frases(linhas):
     sumiram = 0
     for g in reversed(adaptar.grupos(cena)):
         partes = [linhas[k] for k in g]
-        if any(p.get("direcao") or p.get("overlapped") or p.get("voz_ambigua") or not p.get("target_text") for p in partes):
+        # A fala dividida por uma interrupção não se junta de novo.
+        if any(p.get("direcao") or p.get("overlapped") or p.get("voz_ambigua") or not p.get("target_text")
+               or p.get("nao_juntar") for p in partes):
             continue
 
         def emendar(textos):
@@ -190,7 +192,8 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
             f["revisao"] = (f.get("revisao") + " + " if f.get("revisao") else "") + "português"
             linha["target_text"] = certo
         for chave in ("voz_ambigua", "entrada_automatica", "alternativas", "texto_do_dub", "personagem_anterior", "revisao", "segmentos_origem",
-                      "alternativas_conferidas", "perdas_de_sentido", "modelo_do_texto", "avaliacao_por_texto"):
+                      "alternativas_conferidas", "perdas_de_sentido", "modelo_do_texto", "avaliacao_por_texto",
+                      "pai", "inicio_do_dub"):
             if f.get(chave) or (chave in ("alternativas_conferidas", "perdas_de_sentido") and chave in f):
                 linha[chave] = f[chave]
         if f.get("overlapped"):
@@ -737,6 +740,13 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
         for r_ in recusadas:
             recusar(k, r_)
         normal, curta = (adaptar.corrigir_genero(t, *generos_de(k))[0] if t else t for t in (normal, curta))
+        if not cena[k]["target_text"]:
+            # Sem rascunho: fica a proposta, qualquer que seja.
+            if normal or curta:
+                f["target_text"] = cena[k]["target_text"] = normal or curta
+                mudancas[f["segment_id"]] = ("", normal or curta)
+                f["revisao"] = origem
+            return
         if len(cena[k]["source_text"].split()) < 3 and normal is None and curta:
             # Fala de uma ou duas palavras: o rascunho fica, salvo se ele perde sentido e a proposta não.
             if juiz is None and hasattr(modelo, "fidelidade"):
@@ -805,8 +815,9 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
         f["alternativas_conferidas"] = True
         f["perdas_de_sentido"] = sorted(base)
 
+    # A parte de uma fala dividida pode chegar sem tradução ("Crazy?"): o modelo traduz do zero.
     dentro = [k for k, f in enumerate(falas) if not f.get("direcao") and not fora(f) and cena[k]["source_text"].strip()
-              and cena[k]["target_text"] and f.get("kind") != "singing"]
+              and (cena[k]["target_text"] or f.get("pai")) and f.get("kind") != "singing"]
     for n, k in enumerate(dentro):
         proposta(k, adaptador, "contexto")
         fechar_fala(k)
@@ -1209,6 +1220,21 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
                           f"{r.get('entonacao_st', 0):.1f}".replace(".", ","),
                           f"{r['entonacao_do_ator_st']:.1f}".replace(".", ",") if "entonacao_do_ator_st" in r else "")
                          for r in medidas if r in intensas or r in fora], "Nenhuma fala intensa no trecho.")
+    if dados.get("alinhamento"):
+        al = dados["alinhamento"]
+
+        def seg(v):
+            return f"{v:.2f}".replace(".", ",")
+        texto += ["## Alinhamento pelas palavras do original", "",
+                  "O reconhecedor ouve o áudio original e marca o tempo de cada palavra. A fala cujo horário não bate com o que foi dito "
+                  "volta para o lugar; a legenda com duas intervenções do mesmo personagem e outro falando no meio vira duas falas.", "",
+                  f"{len(al['divididas'])} fala(s) dividida(s) por interrupção; {len(al['movidas'])} com o horário corrigido.", ""]
+        texto += tabela("Falas divididas", ["Fala original", "Partes", "Quem fala no meio"],
+                        [(d["pai"], " · ".join(f"{p[0]} «{p[1]}» em {hora(p[2])}" for p in d["partes"]), ", ".join(d["no_meio"]))
+                         for d in al["divididas"]], "Nenhuma.")
+        texto += tabela("Horários corrigidos", ["Fala", "Início do Dub", "Início ouvido", "Diferença"],
+                        [(m["id"], hora(m["antes"][0]), hora(m["depois"][0]), seg(m["depois"][0] - m["antes"][0]) + " s")
+                         for m in al["movidas"]], "Nenhum.")
     if dados.get("prova_das_vozes"):
         pv = dados["prova_das_vozes"]
         texto += ["## Prova das vozes de referência", "",
@@ -1230,6 +1256,17 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
         texto += tabela("Por personagem", ["Personagem", "Falas", "Média", "Menor"],
                         [(p_, len(v), f"{np.mean(v):.2f}".replace(".", ","), f"{min(v):.2f}".replace(".", ","))
                          for p_, v in sorted(por_personagem.items())], "Nenhuma.")
+        pares_ = [(r["identidade_vocal"], r["identidade_vocal_final"]) for r in com_identidade if "identidade_vocal_final" in r]
+        if pares_:
+            texto += [f"Nas {len(pares_)} falas com ajuste de timbre, a semelhança média foi de "
+                      f"{np.mean([a_ for a_, _ in pares_]):.2f} na tomada para {np.mean([b_ for _, b_ in pares_]):.2f} depois do ajuste "
+                      f"({sum(1 for a_, b_ in pares_ if b_ > a_ + .005)} subiram, {sum(1 for a_, b_ in pares_ if b_ < a_ - .005)} caíram).".replace(".", ",", 2).replace(",,", "."), ""]
+        estritas_ = [r for r in falas if r.get("audio") and r.get("ouvido") is not None]
+        if estritas_:
+            import alinhamento as al_
+            iguais_ = sum(1 for r in estritas_ if al_.fichas(r.get("texto_para_a_voz") or r["texto"]) == al_.fichas(r["ouvido"]))
+            texto += [f"Reconhecimento estrito: em {iguais_} de {len(estritas_)} falas o reconhecedor ouviu exatamente as palavras "
+                      "entregues à voz. A nota tolerante aceita uma letra de diferença (\"malvado\" por \"malvada\").", ""]
         texto += tabela("Falas em que a voz se afasta do personagem (abaixo de 0,45)",
                         ["Tempo", "Fala", "Personagem", "Texto", "Semelhança", "Referência"],
                         [(hora(r["inicio"]), r["id"], r["personagem"], r["texto"], f"{r['identidade_vocal']:.2f}".replace(".", ","),
@@ -1412,8 +1449,14 @@ def identidade_das_falas(relatorio, pasta, mapa_de_vozes, raiz, identidade):
         x = ler(tomada)
         if len(x) < .25 * SR:
             continue
-        v, c = identidade(x), centro[arquivo]
-        r["identidade_vocal"] = round(float(np.dot(v, c) / (np.linalg.norm(v) * np.linalg.norm(c) + 1e-9)), 2)
+        def parecida(som):
+            v, c = identidade(som), centro[arquivo]
+            return round(float(np.dot(v, c) / (np.linalg.norm(v) * np.linalg.norm(c) + 1e-9)), 2)
+        r["identidade_vocal"] = parecida(x)
+        # A mesma medida na fala já encaixada e com o timbre ajustado, como vai para a mixagem.
+        final = pasta / "trechos" / f"{r['id']}_depois.wav"
+        if final.is_file() and len(ler(final)) >= .25 * SR:
+            r["identidade_vocal_final"] = parecida(ler(final))
 
 
 def comparar_com_anterior(relatorio, anterior):
@@ -1477,7 +1520,7 @@ def rodar(a):
         raise ValueError("O projeto não tem a voz separada do fundo. Rode o Dub no nível médio ou alto.")
 
     trocas, mudancas, recusas_de_texto, desempenho = {}, {}, {}, {}
-    provas, trocas_de_voz = {}, []
+    provas, trocas_de_voz, alinhadas = {}, [], {}
     if getattr(a, "seguir_melodia", False) and a.sem_timbre:
         raise ValueError("--seguir-melodia exige o ajuste de timbre.")
     if a.roteiro and a.direcao:
@@ -1505,6 +1548,35 @@ def rodar(a):
         referencias_dub = montar_roteiro(projeto, [dict(f) for f in falas], nomes)
         cadastro = json_ler(projeto / "characters.json") if (projeto / "characters.json").is_file() else []
         elenco = {nomes[c["character_id"]]: c for c in cadastro}
+        if conferencia(a) and not a.sem_alinhamento:
+            # O horário de cada fala é conferido com as palavras ouvidas no original.
+            import alinhamento
+            guardado = None if a.sem_cache else (a.cache or pasta.with_name("cache-de-tomadas")) / \
+                f"palavras-{hashlib.sha256(original[::97].tobytes()).hexdigest()[:16]}.json"
+            if guardado and guardado.is_file():
+                ouvidas = [tuple(p) for p in json_ler(guardado)]
+            else:
+                ouvinte_ = conferir.Conferente(conferencia(a))
+                ouvidas = ouvinte_.transcrever(original, idioma=a.idioma_original, feixe=5)
+                del ouvinte_
+                gc.collect()
+                if guardado:
+                    guardado.parent.mkdir(parents=True, exist_ok=True)
+                    json_gravar(guardado, ouvidas)
+            falas, movidas_, divididas_ = alinhamento.alinhar(falas, ouvidas)
+            mexidas_ = {m["id"] for m in movidas_} | {p[0] for d in divididas_ for p in d["partes"]}
+            alinhamento.ajustar_ao_som(falas, mexidas_, original, SR)
+            por_id_ = {f["segment_id"]: f for f in falas}
+            for m in movidas_:
+                m["depois"] = (por_id_[m["id"]]["start"], por_id_[m["id"]]["end"])
+            for d in divididas_:
+                d["partes"] = [(i, t, por_id_[i]["start"], por_id_[i]["end"]) for i, t, _, _ in d["partes"]]
+            alinhadas = dict(movidas=movidas_, divididas=divididas_)
+            for d in divididas_:
+                print(f"Fala interrompida dividida: {d['pai']} → " + " + ".join(p[0] for p in d["partes"]) +
+                      f", com {', '.join(d['no_meio'])} no meio.")
+            if movidas_:
+                print(f"Horário corrigido pelas palavras do original: {len(movidas_)} fala(s).")
         identidade = None
         if not a.vozes_do_dub:
             if not modelo_pronto(a.modelo_onnx):
@@ -1559,7 +1631,7 @@ def rodar(a):
                 gc.collect()
             adaptador = adaptar.Adaptador(a.modelo_texto, None if a.sem_cache else
                                           (a.cache or pasta.with_name("cache-de-tomadas")) / "texto.json",
-                                          modo=a.traducao)
+                                          modo=a.traducao, camadas_gpu=a.gpu_texto)
             print(f"Modelo de texto: {a.modelo_texto.name}, tradução por {'intenção' if adaptador.modo == 'intencao' else 'revisão do rascunho'}.")
             (a.cache or pasta.with_name("cache-de-tomadas")).mkdir(parents=True, exist_ok=True)
             ritmo_da_voz = {}
@@ -1574,7 +1646,7 @@ def rodar(a):
                           ", ".join(f"{p} {v:.1f}" for p, v in sorted(ritmo_da_voz.items())))
             maior = None
             if a.modelo_texto_maior:
-                maior = adaptar.Adaptador(a.modelo_texto_maior, adaptador.guardar, modo="intencao")
+                maior = adaptar.Adaptador(a.modelo_texto_maior, adaptador.guardar, modo="intencao", camadas_gpu=a.gpu_texto)
                 print(f"Modelo maior: {a.modelo_texto_maior.name}, " +
                       ("em todas as falas." if a.maior_em == "todas" else "só nas falas problemáticas e nas intensas."))
             import time
@@ -1718,6 +1790,8 @@ def rodar(a):
         dados["texto"] = desempenho
     if provas:
         dados["prova_das_vozes"] = dict(notas=provas, trocas=trocas_de_voz)
+    if alinhadas:
+        dados["alinhamento"] = alinhadas
     if a.modelo_onnx and not a.vozes_do_dub and not a.sem_prova:
         try:
             medidor = neural_onnx.NeuralOnnx(a.modelo_onnx).identidade
@@ -1763,6 +1837,13 @@ def parser():
                    help="Experimental: até quanto acelerar a fala (padrão 1.08, máximo 1.3)")
     p.add_argument("--modelo-texto", type=Path, metavar="GGUF",
                    help="Opcional: modelo de linguagem local que revisa a tradução com o contexto da cena")
+    p.add_argument("--gpu-texto", type=int, default=0, metavar="N",
+                   help="Camadas do modelo de texto na placa de vídeo (-1: todas; padrão 0, só processador). "
+                        "Exige llama-cpp-python instalado com suporte à placa")
+    p.add_argument("--sem-alinhamento", action="store_true",
+                   help="Não confere o horário das falas com as palavras ouvidas no áudio original")
+    p.add_argument("--idioma-original", default="en", metavar="XX",
+                   help="Idioma falado no vídeo, para o alinhamento por palavras (padrão: en)")
     p.add_argument("--sem-prova", action="store_true",
                    help="Não testa as vozes de referência antes de usar")
     p.add_argument("--comparar", type=Path, metavar="VIDEO",
