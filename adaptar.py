@@ -124,6 +124,42 @@ MULETAS = set("yeah yep yes yup no nope nah oh ah uh um hmm huh well okay ok alr
               "fucking fuckin' damn bloody actually literally you i it's it a the".split())
 
 
+# Palavras de sentido forte, comuns em diálogo de jogo, e os radicais que as dizem em
+# português. É uma conferência que não depende do modelo: ele deixa passar "Vai se ferrar!"
+# para "You're fucking dead!", e escolhe essa tradução até quando comparado com "Vou te matar!".
+# Não é dicionário: só entra palavra que, perdida, muda a cena.
+GLOSSARIO = [
+    (r"kill(s|ed|ing)?|murder(s|ed)?", r"mat|assassin"),
+    (r"dead|die(s|d)?|dying|death", r"mort|morr|mat"),
+    (r"shoot(s|ing)?|shot", r"atir|tiro|bala"),
+    (r"guns?|pistols?", r"arma|pistola|revólver"),
+    (r"money|cash", r"dinheiro|grana"),
+    (r"cars?", r"carro"),
+    (r"driv(e|es|ing)|drove", r"dirig|dirij|volante|pilot"),
+    (r"plates?", r"placa"),
+    (r"crazy|insane|nuts", r"louc|maluc|doid|pirad|insan"),
+    (r"boyfriend|girlfriend", r"namorad"),
+    (r"husband", r"marido"), (r"wife", r"esposa|mulher"),
+    (r"mother|mom|mommy", r"mãe|mamãe"), (r"father|dad|daddy", r"pai"),
+    (r"brothers?", r"irmão|irmãos"), (r"sisters?", r"irmã"),
+    (r"police|cops?", r"polícia|policia|tira"),
+    (r"help", r"ajud|socorr"),
+    (r"sorry", r"descul|perd|foi mal|lament"),
+    (r"never", r"nunca|jamais"), (r"nobody", r"ninguém"), (r"nothing", r"nada"),
+    (r"doors?", r"porta"), (r"house|home", r"casa"),
+    (r"love(s|d)?", r"amo|ama|amar|ador|gost"), (r"hate(s|d)?", r"odei|odi[oa]|detest"),
+    (r"steal(s|ing)?|stole|rob(s|bed)?", r"roub|assalt"),
+    (r"l(ie|ies|ying)|liars?", r"ment"),
+]
+
+
+def perdas_do_glossario(ingles, texto):
+    """Palavras de sentido forte do inglês que o português não diz de nenhum jeito."""
+    en, pt = " ".join(re.findall(r"[a-z']+", ingles.lower())), texto.lower()
+    return [achado.group(0) for de, para in GLOSSARIO
+            for achado in [re.search(rf"\b(?:{de})\b", en)] if achado and not re.search(para, pt)]
+
+
 def _chave(texto):
     return " ".join(_palavras(texto))
 
@@ -142,7 +178,7 @@ def fidelidade(ingles, texto, essenciais):
     estar mesmo na tradução, e um mesmo trecho não vale para duas coisas do inglês
     ("mean" e "crazy" não cabem os dois em "louca").
     """
-    faltas, usados, alvo = [], set(), _chave(texto)
+    faltas, usados, alvo = perdas_do_glossario(ingles, texto), set(), _chave(texto)
     if perguntas_que_contam(ingles) > texto.count("?"):
         faltas.append("uma pergunta")
     for item in essenciais if isinstance(essenciais, list) else []:
@@ -154,7 +190,8 @@ def fidelidade(ingles, texto, essenciais):
         pt = item.get("pt")
         trecho = _chave(pt) if isinstance(pt, str) else ""
         if not trecho or trecho not in alvo or trecho in usados:
-            if not (en.endswith("?") and "uma pergunta" in faltas):
+            if not (en.endswith("?") and "uma pergunta" in faltas) and \
+                    not any(f in en.lower() for f in faltas):
                 faltas.append(en.strip(" ?!.,"))
         else:
             usados.add(trecho)

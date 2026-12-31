@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [versao-completa]
-    paths: ['.github/workflows/windows.yml']
+    paths: ['.github/workflows/windows.yml', 'Dublar.ps1']
 
 permissions:
   contents: read

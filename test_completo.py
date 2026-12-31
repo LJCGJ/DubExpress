@@ -261,6 +261,14 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((r["tomada"], r["palavras"]), ("SEG_0001_t3", 1.))
         self.assertEqual(len(self.chamadas), 3)
 
+    def test_diagnostico_so_diz_nao_coube_quando_nao_cabia(self):
+        import dub
+        # O caso do relatório da rodada 28: tomada de 1,71 s numa janela de 2,08 s, entendida em 80%.
+        self.assertIn("preterida", dub.diagnostico([(.8, 1.71), (.4, 1.5)], 4, 2.08, 1.15))
+        self.assertNotIn("não coube", dub.diagnostico([(.8, 1.71)], 4, 2.08, 1.15))
+        self.assertIn("não coube", dub.diagnostico([(1., 2.94)], 4, 2.08, 1.15))
+        self.assertIn("pronúncia", dub.diagnostico([(.4, 1.5)], 4, 2.08, 1.15))
+
     def test_na_fala_curta_a_tomada_entendida_ganha_da_que_cabe_mas_saiu_errada(self):
         # Duas tomadas curtas que o reconhecedor ouviu como outra coisa e uma longa, entendida.
         duracoes = iter([800, 1700, 800])
@@ -410,13 +418,20 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((resumo["pendentes"], resumo["conflitos"]), ([], ["SEG_0001"]))
         self.assertIn("Conflito", (saida / "relatorio.md").read_text(encoding="utf-8"))
 
-    def test_fala_que_invadiria_a_seguinte_acelera_so_o_bastante_para_nao_invadir(self):
-        # 2,3 s: a 1,08× entraria na fala seguinte; a 1,21× termina antes dela.
+    def test_ultimo_recurso_nao_passa_de_1_15(self):
+        # 2,3 s: só a 1,21× terminaria antes da fala seguinte. O teto é 1,15×: fica o aviso de conflito.
         codigo, saida, _ = self.rodar("--sem-replanejar", "--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(2300))
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
+        self.assertLessEqual(r["taxa"], 1.15)
+        self.assertTrue(any(a.startswith("Não coube") for a in r["avisos"]))
+
+    def test_pausa_interna_encolhe_antes_de_acelerar_mais(self):
+        # Duas palavras com 0,7 s de silêncio no meio: sem a pausa, a fala cabe antes da seguinte.
+        fala = np.concatenate([som(800), silencio(700), som(800)])
+        codigo, saida, _ = self.rodar("--sem-replanejar", "--tomadas", 1, "--ate", 4.5, tomada=lambda t: fala)
+        r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
         self.assertNotIn("conflito", r)
-        self.assertTrue(1.15 < r["taxa"] <= 1.25)
-        self.assertTrue(any("para não entrar na fala seguinte" in a for a in r["avisos"]))
+        self.assertLessEqual(r["taxa"], 1.15)
         previa = motor.ler(saida / "previa.wav")
         self.assertLess(motor.rms(previa[round(2.95 * motor.SR):round(3.0 * motor.SR)]), .001)
 
@@ -613,6 +628,41 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((resumo["conflitos_de_voz"], resumo["atraso_acumulado_ms"]), ({}, 0))
         self.assertIn("SEG_0001", resumo["janelas_refeitas"])
         self.assertTrue((self.raiz / "saida.passada1" / "relatorio.json").is_file())
+
+    def test_estilo_da_fala_separa_o_grito_agudo_da_raiva_firme(self):
+        self.assertEqual(completo.estilo_da_fala(.9, 4.5), "urgente")
+        self.assertEqual(completo.estilo_da_fala(.9, 1.), "tenso")
+        self.assertEqual(completo.estilo_da_fala(.9, None), "tenso")
+        self.assertEqual(completo.estilo_da_fala(.55, 4.5), "natural")
+        self.assertEqual(completo.estilo_da_fala(.35, 0.), "contido")
+
+    def test_comparacao_poe_o_texto_da_referencia_ao_lado_do_da_rodada(self):
+        relatorio = [dict(id="A", inicio=64., texto="Tá tudo bem?", audio=True),
+                     dict(id="B", inicio=66., texto="Sai daqui?", audio=True),
+                     dict(id="C", inicio=120., texto="Depois.", audio=True)]
+        palavras = [(.2, .5, "Tá"), (.5, .8, "tudo"), (.8, 1.1, "bem?"), (2.2, 2.6, "Bora"), (2.6, 3., "sair?"), (40., 41., "Outra")]
+        linhas = completo.comparar_com_referencia(palavras, relatorio, deslocamento=63.9, duracao=34.)
+        self.assertEqual([(l["id"], l["referencia"], l["semelhanca"]) for l in linhas],
+                         [("A", "Tá tudo bem?", 1.), ("B", "Bora sair?", 0.)])
+
+    def test_quem_reage_e_de_quem_se_falou(self):
+        def cena():
+            return [dict(segment_id="A", character_id="P", start=0., end=1.5, source_text="Really? We gotta run these plates."),
+                    dict(segment_id="B", character_id="L", start=1.6, end=4., source_text="Yeah, he wanted to drive, but he drives badly."),
+                    dict(segment_id="C", character_id="P", start=4., end=4.6, source_text="What?", speaker_status="uncertain"),
+                    dict(segment_id="D", character_id="J", start=9., end=10., source_text="Okay.")]
+        generos = {"P": "male", "J": "male", "L": "female"}
+        falas = cena()
+        self.assertEqual(completo.reacao_do_citado(falas, {"P": "Policial"}, generos), {"C": "Policial"})
+        self.assertEqual(falas[2]["character_id"], "J")
+        # Dois homens possíveis além de quem ouvia: não decide.
+        falas = cena() + [dict(segment_id="E", character_id="X", start=11., end=12., source_text="Hi.")]
+        self.assertEqual(completo.reacao_do_citado(falas, {}, dict(generos, X="male")), {})
+        # Fala longa não é reação; e sem "he" não há citado.
+        falas = cena(); falas[2]["source_text"] = "What did you just say?"
+        self.assertEqual(completo.reacao_do_citado(falas, {}, generos), {})
+        falas = cena(); falas[1]["source_text"] = "Yeah, it is a new car."
+        self.assertEqual(completo.reacao_do_citado(falas, {}, generos), {})
 
     def test_quem_repete_a_ordem_e_quem_a_deu(self):
         falas = [dict(segment_id="A", character_id="L", start=1., end=1.4, source_text="That's enough."),

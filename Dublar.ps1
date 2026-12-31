@@ -116,7 +116,9 @@ function Obter-Python {
         if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel criar o ambiente. Confira se o Python 3.12 x64 esta instalado.' }
     }
     # Out-Host: a saida de um programa dentro de uma funcao viraria parte do valor devolvido.
-    & $py -c 'import onnxruntime, tokenizers, numpy, faster_whisper, scipy, parselmouth' 2>$null | Out-Host
+    # Sem redirecionar o erro: no Windows PowerShell 5.1, com $ErrorActionPreference = 'Stop', qualquer
+    # texto que um programa escreve no canal de erro e e redirecionado vira excecao. O teste abaixo nao escreve nada.
+    & $py -c 'import importlib.util as u, sys; sys.exit(0 if all(u.find_spec(m) for m in sys.argv[1:]) else 1)' onnxruntime tokenizers numpy faster_whisper scipy parselmouth | Out-Host
     if ($LASTEXITCODE -ne 0) {
         if ($Offline) { throw 'Dependencias ausentes. Rode uma vez com -Completo e internet.' }
         Write-Host 'Instalando as dependencias do modo completo...'
@@ -138,7 +140,7 @@ function Executar-Completo([string]$Projeto, [string]$Destino, [string]$Origem) 
     $extras = @()
     if ($ModeloTexto) {
         $gguf = (Resolve-Path -LiteralPath $ModeloTexto -ErrorAction Stop).Path
-        & $py -c 'import llama_cpp' 2>$null | Out-Host
+        & $py -c 'import importlib.util as u, sys; sys.exit(0 if u.find_spec(sys.argv[1]) else 1)' llama_cpp | Out-Host
         if ($LASTEXITCODE -ne 0) {
             if ($Offline) { throw 'Falta o llama-cpp-python. Rode uma vez com -ModeloTexto e internet.' }
             Write-Host 'Instalando o leitor do modelo de texto...'
