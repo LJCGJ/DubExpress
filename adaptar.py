@@ -307,7 +307,9 @@ def grupos(falas):
             a, b = falas[g[-1]], falas[g[-1] + 1]
             fim, ini = a["source_text"].strip(), b["source_text"].strip()
             aberta = fim.endswith(("...", "…", "-", "—", ",")) or (fim and fim[-1].isalnum())
-            if a["nome"] == b["nome"] and aberta and ini[:1].islower() and b["start"] - a["end"] < 1.:
+            # Reticências anunciam a pausa: a hesitação de um segundo ("you're pretty... mean!") ainda é a mesma frase.
+            pausa = 1.6 if fim.endswith(("...", "…")) else 1.
+            if a["nome"] == b["nome"] and aberta and ini[:1].islower() and b["start"] - a["end"] < pausa:
                 g.append(g[-1] + 1)
             else:
                 break
