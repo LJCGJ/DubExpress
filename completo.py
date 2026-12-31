@@ -1137,6 +1137,48 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
                           f"{r.get('entonacao_st', 0):.1f}".replace(".", ","),
                           f"{r['entonacao_do_ator_st']:.1f}".replace(".", ",") if "entonacao_do_ator_st" in r else "")
                          for r in medidas if r in intensas or r in fora], "Nenhuma fala intensa no trecho.")
+    if dados.get("prova_das_vozes"):
+        pv = dados["prova_das_vozes"]
+        texto += ["## Prova das vozes de referência", "",
+                  "Antes da dublagem, cada voz de referência fala três frases de prova e o reconhecedor confere. "
+                  f"A que fica abaixo de {round(100 * APTA)}% faz o modelo falar embolado e é trocada pela melhor do mesmo personagem.", ""]
+        texto += tabela("Nota de cada referência", ["Referência", "Entendido nas frases de prova", "Situação"],
+                        [(Path(arq).name, f"{round(100 * n)}%",
+                          "reprovada" if n < APTA else "aprovada") for arq, n in sorted(pv["notas"].items())], "Nenhuma.")
+        texto += tabela("Trocas", ["Personagem", "Estilo", "Reprovada", "Usada no lugar"],
+                        [(p_, e_, Path(d_).name, Path(u_).name) for p_, e_, d_, u_ in pv["trocas"]], "Nenhuma troca.")
+    com_identidade = [r for r in falas if "identidade_vocal" in r]
+    if com_identidade:
+        por_personagem = {}
+        for r in com_identidade:
+            por_personagem.setdefault(r["personagem"], []).append(r["identidade_vocal"])
+        texto += ["## Identidade vocal", "",
+                  "Semelhança entre a voz de cada fala dublada e a voz central do personagem (a referência natural dele), "
+                  "pelo vetor de locutor do modelo. Acima de 0,60 costuma ser a mesma pessoa; abaixo de 0,45 parece outra.", ""]
+        texto += tabela("Por personagem", ["Personagem", "Falas", "Média", "Menor"],
+                        [(p_, len(v), f"{np.mean(v):.2f}".replace(".", ","), f"{min(v):.2f}".replace(".", ","))
+                         for p_, v in sorted(por_personagem.items())], "Nenhuma.")
+        texto += tabela("Falas em que a voz se afasta do personagem (abaixo de 0,45)",
+                        ["Tempo", "Fala", "Personagem", "Texto", "Semelhança", "Referência"],
+                        [(hora(r["inicio"]), r["id"], r["personagem"], r["texto"], f"{r['identidade_vocal']:.2f}".replace(".", ","),
+                          r.get("referencia_da_tomada") or "") for r in com_identidade if r["identidade_vocal"] < .45], "Nenhuma.")
+    if dados.get("rodada_anterior"):
+        ra = dados["rodada_anterior"]["falas"]
+        def pct(v):
+            return "" if v is None else f"{round(100 * v)}%"
+        melhores_ = sum(1 for c in ra if (c["palavras"] or 0) > (c["palavras_antes"] or 0) + .005)
+        piores_ = sum(1 for c in ra if (c["palavras"] or 0) < (c["palavras_antes"] or 0) - .005)
+        texto += [f"## Comparação com a rodada anterior ({dados['rodada_anterior']['pasta']})", "",
+                  f"{len(ra)} falas em comum. Reconhecimento: {melhores_} melhoraram, {piores_} pioraram. "
+                  f"{sum(1 for c in ra if c['texto'] != c['texto_antes'])} mudaram de texto e "
+                  f"{sum(1 for c in ra if c['referencia'] != c['referencia_antes'])} de voz de referência. "
+                  "Os números não dizem qual soa melhor: ouça as duas no mesmo ponto.", ""]
+        texto += tabela("Falas que mudaram", ["Tempo", "Fala", "Texto antes", "Texto agora", "Entendido", "Referência"],
+                        [(hora(c["inicio"]), c["id"], c["texto_antes"] or "", c["texto"] or "",
+                          f"{pct(c['palavras_antes'])} → {pct(c['palavras'])}",
+                          f"{c['referencia_antes'] or ''} → {c['referencia'] or ''}" if c["referencia"] != c["referencia_antes"] else "igual")
+                         for c in ra if c["texto"] != c["texto_antes"] or c["referencia"] != c["referencia_antes"]
+                         or abs((c["palavras"] or 0) - (c["palavras_antes"] or 0)) > .005], "Nenhuma.")
     if dados.get("comparacao"):
         cobertas = dados["comparacao"]["falas"]
         notas_ = [c["semelhanca"] for c in cobertas if c["semelhanca"] is not None]
@@ -1219,6 +1261,106 @@ def comparar_com_referencia(palavras, relatorio, deslocamento=0., duracao=None):
     return saida
 
 
+# Frases de prova: curtas, neutras e com sons variados do português.
+FRASES_DE_PROVA = ("Tá tudo bem por aqui?", "Eu não sei o que dizer.", "Vamos embora agora mesmo.")
+# Abaixo desta nota média nas frases de prova, a referência não serve para clonar a voz.
+APTA = .6
+
+
+def provar_referencias(mapa, provar):
+    """Testa cada voz de referência antes de usar e troca a que não serve pela melhor do personagem.
+
+    Uma referência pode ser a voz certa e ainda assim fazer o modelo falar embolado: a do Jason
+    em conversa normal aprovava 16% das tomadas, a de grito 50% ou mais. Sem a prova, o
+    programa passava a cena inteira tentando a ruim e caindo na outra, e o personagem mudava
+    de voz de uma fala para a outra.
+
+    `provar(arquivo)` devolve a nota média (0 a 1) das frases de prova faladas com aquela
+    referência. A referência abaixo de APTA é trocada pela mais bem avaliada do mesmo
+    personagem, se essa passar; o personagem fica então com uma voz só, e a emoção vem da
+    intensidade da fala. Devolve (notas por arquivo, trocas [(personagem, estilo, de, para)]).
+    """
+    notas, trocas = {}, []
+    for personagem, perfil in mapa.items():
+        if not isinstance(perfil, dict):
+            continue
+        for arquivo in dict.fromkeys(perfil.values()):
+            notas[arquivo] = round(float(provar(arquivo)), 2)
+        # No empate, fica a natural: é a voz central do personagem.
+        melhor = max(perfil.values(), key=lambda arq: (notas[arq], arq == perfil.get("natural")))
+        if notas[melhor] < APTA:
+            continue
+        for estilo, arquivo in list(perfil.items()):
+            if notas[arquivo] < APTA and arquivo != melhor:
+                perfil[estilo] = melhor
+                trocas.append((personagem, estilo, arquivo, melhor))
+    return notas, trocas
+
+
+def prova_das_vozes(a, mapa, raiz, pasta):
+    """Roda a prova com o motor de voz e o reconhecedor de verdade. `raiz`: a pasta do vozes.json."""
+    if not conferencia(a) or a.sem_prova or not a.modelo_onnx:
+        return {}, []
+    import neural_onnx
+    from cache import ComCache
+    voz = neural_onnx.NeuralOnnx(a.modelo_onnx)
+    voz = voz if a.sem_cache else ComCache(voz, a.cache or pasta.with_name("cache-de-tomadas"))
+    ouvinte = conferir.Conferente(conferencia(a))
+    (raiz / "prova").mkdir(parents=True, exist_ok=True)
+
+    def provar(arquivo):
+        notas = []
+        for n, frase in enumerate(FRASES_DE_PROVA):
+            x = voz.gerar(frase, str(raiz / arquivo), .5, raiz / "prova" / f"{Path(arquivo).stem}_{n}.wav", 100 + n)
+            notas.append(conferir.analisar(frase, ouvinte.ouvir(x))[0])
+        return float(np.mean(notas))
+    provas, trocas = provar_referencias(mapa, provar)
+    for personagem, estilo, de, para in trocas:
+        print(f"Voz de referência reprovada: {personagem} ({estilo}) usa {Path(para).name} no lugar de {Path(de).name}.")
+    del voz, ouvinte
+    gc.collect()
+    return provas, trocas
+
+
+def identidade_das_falas(relatorio, pasta, mapa_de_vozes, raiz, identidade):
+    """Quanto a voz de cada fala dublada se parece com a voz central do personagem (0 a 1).
+
+    A voz central é a referência natural dele. Semelhança de vetores de locutor: acima de
+    0,6 costuma ser a mesma pessoa; abaixo de 0,45, parece outra.
+    """
+    centro = {}
+    for r in relatorio:
+        perfil = mapa_de_vozes.get(r.get("personagem"))
+        arquivo = perfil.get("natural") if isinstance(perfil, dict) else perfil
+        tomada = pasta / "trechos" / f"{r.get('tomada')}.wav"
+        if not r.get("audio") or not arquivo or not tomada.is_file():
+            continue
+        if arquivo not in centro:
+            centro[arquivo] = identidade(ler(raiz / arquivo))
+        x = ler(tomada)
+        if len(x) < .25 * SR:
+            continue
+        v, c = identidade(x), centro[arquivo]
+        r["identidade_vocal"] = round(float(np.dot(v, c) / (np.linalg.norm(v) * np.linalg.norm(c) + 1e-9)), 2)
+
+
+def comparar_com_anterior(relatorio, anterior):
+    """Fala por fala, o que mudou desde a rodada anterior: texto, reconhecimento, voz."""
+    antes = {r["id"]: r for r in anterior}
+    saida = []
+    for r in relatorio:
+        v = antes.get(r["id"])
+        if not v:
+            continue
+        saida.append(dict(
+            id=r["id"], inicio=r["inicio"], texto_antes=v.get("texto"), texto=r.get("texto"),
+            palavras_antes=v.get("palavras"), palavras=r.get("palavras"),
+            referencia_antes=v.get("referencia_da_tomada"), referencia=r.get("referencia_da_tomada"),
+            taxa_antes=v.get("taxa"), taxa=r.get("taxa"),
+            identidade_antes=v.get("identidade_vocal"), identidade=r.get("identidade_vocal")))
+    return saida
+
+
 def timbre_disponivel(a):
     """Aproximar a voz da original é o padrão. Sem as dependências, segue sem."""
     if a.sem_timbre:
@@ -1251,6 +1393,8 @@ def conferencia(a):
 
 
 def rodar(a):
+    if not a.vozes_do_dub or a.modelo_onnx:
+        import neural_onnx  # só aqui: o modo com as vozes do Dub não precisa do motor de voz
     projeto, meta, falas, nomes = ler_projeto(a.projeto)
     pasta = a.saida.resolve()
     if pasta.is_relative_to(projeto):
@@ -1261,6 +1405,7 @@ def rodar(a):
         raise ValueError("O projeto não tem a voz separada do fundo. Rode o Dub no nível médio ou alto.")
 
     trocas, mudancas, recusas_de_texto, desempenho = {}, {}, {}, {}
+    provas, trocas_de_voz = {}, []
     if getattr(a, "seguir_melodia", False) and a.sem_timbre:
         raise ValueError("--seguir-melodia exige o ajuste de timbre.")
     if a.roteiro and a.direcao:
@@ -1271,6 +1416,12 @@ def rodar(a):
         vozes = a.roteiro.resolve().parent / "vozes.json"
         if not vozes.is_file():
             raise ValueError(f"Falta vozes.json ao lado de {a.roteiro}. Gere os dois com --revisar.")
+        # O roteiro pronto também passa pela prova das vozes: o mapa provado fica ao lado do original.
+        mapa_ = json_ler(vozes)
+        provas, trocas_de_voz = prova_das_vozes(a, mapa_, vozes.parent, pasta)
+        if trocas_de_voz:
+            vozes = vozes.with_name("vozes.provadas.json")
+            json_gravar(vozes, mapa_)
         avisos_voz = []
     else:
         preparo = pasta.with_name(pasta.name + ".roteiro") if not a.revisar else pasta
@@ -1281,7 +1432,6 @@ def rodar(a):
         if not a.vozes_do_dub:
             if not modelo_pronto(a.modelo_onnx):
                 raise ValueError(f"Modelo de voz ausente em {a.modelo_onnx}. Rode: python completo.py --baixar-modelo")
-            import neural_onnx
             identidade = neural_onnx.NeuralOnnx(a.modelo_onnx).identidade
             # Antes de tudo: a fala com a voz de outro personagem muda de dono.
             trocas = revisar_personagens(falas, nomes, original, identidade)
@@ -1386,6 +1536,7 @@ def rodar(a):
                 tons_relativos(falas_do_dub, original))
             tons = tons_relativos(falas, original)
             avisos_voz = extras
+            provas, trocas_de_voz = prova_das_vozes(a, mapa, preparo, pasta)
             for l in linhas:
                 # Com a voz clonada, a voz do Dub não entra de reserva: trocaria de voz no meio da cena.
                 l.pop("audio_reserva", None)
@@ -1476,6 +1627,21 @@ def rodar(a):
                  atraso_acumulado_ms=round(1000 * max(0., linhas[-1]["start"] - linhas[-1].get("inicio_do_ator", linhas[-1]["start"]))))
     if desempenho:
         dados["texto"] = desempenho
+    if provas:
+        dados["prova_das_vozes"] = dict(notas=provas, trocas=trocas_de_voz)
+    if a.modelo_onnx and not a.vozes_do_dub and not a.sem_prova:
+        try:
+            medidor = neural_onnx.NeuralOnnx(a.modelo_onnx).identidade
+            identidade_das_falas(relatorio, pasta, json_ler(vozes), vozes.parent, medidor)
+            del medidor
+            gc.collect()
+            json_gravar(pasta / "relatorio.json", relatorio)
+        except (OSError, ValueError, RuntimeError) as err:
+            print(f"Identidade vocal não medida: {err}")
+    for rodada in (a.anteriores or [])[-1:]:
+        if (rodada / "relatorio.json").is_file():
+            dados["rodada_anterior"] = dict(pasta=rodada.name, falas=comparar_com_anterior(
+                relatorio, json_ler(rodada / "relatorio.json")))
     if a.comparar and conferencia(a):
         ouvinte = conferir.Conferente(conferencia(a))
         trilha = np.frombuffer(ff("-i", a.comparar, "-map", "0:a:0", "-ar", SR, "-ac", 1, "-f", "f32le", "-"), "<f4")
@@ -1507,6 +1673,8 @@ def parser():
                    help="Experimental: até quanto acelerar a fala (padrão 1.08, máximo 1.3)")
     p.add_argument("--modelo-texto", type=Path, metavar="GGUF",
                    help="Opcional: modelo de linguagem local que revisa a tradução com o contexto da cena")
+    p.add_argument("--sem-prova", action="store_true",
+                   help="Não testa as vozes de referência antes de usar")
     p.add_argument("--comparar", type=Path, metavar="VIDEO",
                    help="Dublagem de referência (a primeira trilha de áudio): o relatório põe o texto dela ao lado do da rodada")
     p.add_argument("--comparar-deslocamento", type=float, default=0., metavar="S",

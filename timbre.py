@@ -142,6 +142,11 @@ def ajustar(x, guia, filtro=None, semitons=0, seguir=False):
                                equalizacao=filtro is not None, **tendencia)
 
 
+def trecho_do_ator(l):
+    """Onde está, no áudio original, a fala do ator desta linha (em amostras)."""
+    return round(l.get("guia_inicio", l["start"]) * SR), round(l.get("guia_fim", l["end"]) * SR)
+
+
 def perfis(linhas, relatorio, trilha, original):
     """Agrega até 20 s por personagem. Ignora janelas com mais de uma voz."""
     grupos = {}
@@ -153,23 +158,29 @@ def perfis(linhas, relatorio, trilha, original):
         conflito = ini < anterior or fim > proximo or l.get("overlapped")
         anterior = max(anterior, fim)
         if (conflito or not r["audio"] or not r["personagem"] or fim > len(original)
-                or not l.get("guia_de_voz", True) or "guia_inicio" in l or "passa_da_janela_s" in r):
+                or not l.get("guia_de_voz", True) or "passa_da_janela_s" in r):
+            continue
+        # A fala que a sincronia mudou de lugar continua tendo a voz do ator: ela está no
+        # horário original (guia_inicio/guia_fim), não na janela nova. Antes essas falas
+        # ficavam todas de fora, e o ajuste de timbre era dispensado em quase toda a cena.
+        o_ini, o_fim = trecho_do_ator(l)
+        if o_fim > len(original) or o_fim - o_ini < .3 * SR:
             continue
         elegiveis.add(r["id"])
-        grupos.setdefault(r["personagem"], []).append((ini, fim))
+        grupos.setdefault(r["personagem"], []).append((ini, fim, o_ini, o_fim))
 
     filtros = {}
     for personagem, janelas in grupos.items():
         pares = []
         restante = 20 * SR
-        for ini, fim in janelas:
-            fim = min(fim, ini + restante)
-            a, b = original[ini:fim], trilha[ini:fim]
+        for ini, fim, o_ini, o_fim in janelas:
+            fim, o_fim = min(fim, ini + restante), min(o_fim, o_ini + restante)
+            a, b = original[o_ini:o_fim], trilha[ini:fim]
             if min(np.std(a), np.std(b)) < 1e-4:
                 continue
             pares.append((a / np.std(a), b / np.std(b)))
             restante -= fim - ini
-            if not restante:
+            if restante <= 0:
                 break
         if pares:
             filtros[personagem] = equalizacao(*(np.concatenate(lado) for lado in zip(*pares)))

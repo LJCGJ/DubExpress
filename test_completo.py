@@ -62,7 +62,8 @@ class ProjetoFalso(unittest.TestCase):
 
     def rodar(self, *opcoes, tomada=None, notas=None, saida="saida", intensas=False):
         saida = self.raiz / saida
-        a = completo.parser().parse_args([str(self.projeto), str(saida), *map(str, opcoes)])
+        # A prova das vozes de referência fica de fora: ela gastaria as notas simuladas.
+        a = completo.parser().parse_args([str(self.projeto), str(saida), "--sem-prova", *map(str, opcoes)])
         self.chamadas = []
 
         def gerar(texto, ref, expressao, destino, seed, estilo=None):
@@ -674,6 +675,26 @@ class ProjetoFalso(unittest.TestCase):
         linhas = completo.comparar_com_referencia(palavras, relatorio, deslocamento=63.9, duracao=34.)
         self.assertEqual([(l["id"], l["referencia"], l["semelhanca"]) for l in linhas],
                          [("A", "Tá tudo bem?", 1.), ("B", "Bora sair?", 0.)])
+
+    def test_referencia_reprovada_na_prova_e_trocada_pela_melhor_do_personagem(self):
+        mapa = {"Jason": {"natural": "vozes/J.natural.wav", "tenso": "vozes/J.intensa.wav", "urgente": "vozes/J.urgente.wav"},
+                "Lucia": {"natural": "vozes/L.natural.wav"}, "Guarda": "vozes/reserva.wav",
+                "Rui": {"natural": "vozes/R.natural.wav", "tenso": "vozes/R.intensa.wav"}}
+        notas = {"vozes/J.natural.wav": .2, "vozes/J.intensa.wav": .3, "vozes/J.urgente.wav": .9,
+                 "vozes/L.natural.wav": .4, "vozes/R.natural.wav": .3, "vozes/R.intensa.wav": .5}
+        provas, trocas = completo.provar_referencias(mapa, notas.get)
+        self.assertEqual(set(mapa["Jason"].values()), {"vozes/J.urgente.wav"})
+        self.assertEqual([t[:2] for t in trocas], [("Jason", "natural"), ("Jason", "tenso")])
+        # Sem nenhuma aprovada, nada muda: trocar uma ruim por outra ruim não ajuda.
+        self.assertEqual(mapa["Rui"], {"natural": "vozes/R.natural.wav", "tenso": "vozes/R.intensa.wav"})
+        self.assertEqual(mapa["Lucia"], {"natural": "vozes/L.natural.wav"})
+
+    def test_comparacao_com_a_rodada_anterior(self):
+        antes = [dict(id="A", inicio=1., texto="Sai daqui?", palavras=1., taxa=1.), dict(id="Z", inicio=9., texto="x")]
+        agora = [dict(id="A", inicio=1., texto="Bora daqui?", palavras=.5, taxa=1.1), dict(id="B", inicio=2., texto="novo")]
+        linhas = completo.comparar_com_anterior(agora, antes)
+        self.assertEqual([(l["id"], l["texto_antes"], l["texto"], l["palavras_antes"], l["palavras"]) for l in linhas],
+                         [("A", "Sai daqui?", "Bora daqui?", 1., .5)])
 
     def test_quem_reage_e_de_quem_se_falou(self):
         def cena():

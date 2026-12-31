@@ -203,6 +203,21 @@ A síntese varia, e uma rodada nova pode sair pior numa fala que estava boa. A t
 
 Antes de montar o roteiro, o programa compara a voz de cada fala com a voz típica de cada personagem (o vetor de locutor do próprio modelo de voz). A fala que soa claramente como outro personagem muda de dono: com pouca diferença se o Dub a marcou como incerta, só com muita se ele a confirmou. O relatório lista cada troca. Só vale com as vozes do vídeo.
 
+### Identidade vocal, prova das referências e comparação entre rodadas
+
+- **Ajuste de timbre nas falas movidas.** A fala que a sincronia mudou de lugar ficava fora do
+  ajuste de timbre (20 de 24 no trecho de teste). Agora o ajuste usa a voz do ator no horário
+  original dela (`guia_inicio`/`guia_fim`); a melodia só é copiada quando a fala não saiu do lugar.
+- **Prova das vozes de referência.** Antes de dublar, cada referência fala três frases e o
+  reconhecedor confere; a reprovada (abaixo de 60%) é trocada pela melhor do personagem.
+  `--sem-prova` desliga. No trecho de teste todas passaram: as tomadas ruins do Jason vinham dos
+  textos curtos ("O quê?"), não da referência.
+- **Identidade vocal.** O relatório mede a semelhança de cada fala dublada com a voz central do
+  personagem e lista as que se afastam.
+- **Comparação com a rodada anterior.** Com `--anteriores PASTA`, o relatório mostra o que mudou
+  em texto, reconhecimento e voz. Com `--roteiro` da rodada anterior, os textos ficam iguais e só a
+  voz muda: é o jeito de testar uma mudança de voz sem a tradução variar junto.
+
 ### Rodada 28: fidelidade da tradução, emoção e dois modelos de texto
 
 - **Fidelidade, separada do reconhecimento.** O modelo de texto lista o que a fala em inglês diz e

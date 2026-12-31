@@ -409,7 +409,7 @@ def executar(a):
             valor = linha.get("semitons", 0)
             if valor != "auto" and (type(valor) not in (int, float) or not -2 <= valor <= 2):
                 raise ValueError(f"{linha['segment_id']} tem semitons inválidos. Use -2 a 2 ou auto.")
-        from timbre import ajustar, perfis
+        from timbre import ajustar, perfis, trecho_do_ator
     if not LIMITE <= a.aceleracao_maxima <= 1.30:
         raise ValueError("--aceleracao-maxima vai de 1.08 a 1.30.")
     emergencia = getattr(a, "aceleracao_necessaria", None)
@@ -963,7 +963,10 @@ def executar(a):
                 r["avisos"].append("Timbre mantido. Confira a guia e o personagem.")
                 r["estado"] = "conferir"
                 continue
-            y, dados = ajustar(trilha[ini:fim], original[ini:fim], filtro, l.get("semitons", 0), seguir=seguir)
+            o_ini, o_fim = trecho_do_ator(l)
+            # A melodia só se copia quando a fala está no lugar do ator; movida, só o timbre.
+            y, dados = ajustar(trilha[ini:fim], original[o_ini:o_fim], filtro, l.get("semitons", 0),
+                               seguir=seguir and (o_ini, o_fim) == (ini, fim))
             r["timbre"] = dados
             if not dados["aplicado"]:
                 r["avisos"].append(dados["motivo"])
