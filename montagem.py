@@ -101,7 +101,39 @@ def misturar(fundo, planos, saida):
             out.writeframesraw(soma.astype("<i2").tobytes())
 
 
-def montar(roteiro, pasta, video=None):
+def auditar(planos, sr):
+    """Atividade por janelas de 10 ms em cada WAV. Descarta caudas de baixo nível."""
+    intervalos = []
+    passo = max(1, round(sr / 100))
+    for inicio, _, chave, caminho in planos:
+        with abrir(caminho) as w:
+            valores = []
+            while w.tell() < w.getnframes():
+                x = bloco(w, min(passo * 500, w.getnframes() - w.tell())).astype(float)
+                if len(x) % passo:
+                    x = np.pad(x, ((0, passo - len(x) % passo), (0, 0)))
+                valores.extend(np.mean(x.reshape(-1, passo*x.shape[1]) ** 2, axis=1))
+            potencia = np.array(valores)
+            ativos = np.flatnonzero(potencia > potencia.max() * 10 ** (-28 / 10))
+            for grupo in np.split(ativos, np.flatnonzero(np.diff(ativos) > 1) + 1):
+                if len(grupo):
+                    intervalos.append((inicio + int(grupo[0])*passo,
+                                       inicio + min(w.getnframes(), (int(grupo[-1])+1)*passo), chave))
+    conflitos = {}
+    abertos = []
+    for a, b, chave in sorted(intervalos):
+        abertos = [(fim, outro) for fim, outro in abertos if fim > a]
+        for fim, outro in abertos:
+            par = tuple(sorted((outro, chave)))
+            conflitos[par] = conflitos.get(par, 0) + min(b, fim) - a
+        abertos.append((b, chave))
+    return dict(tomadas=len(planos), janela_ms=1000*passo/sr, limiar_relativo_db=-28,
+                sobreposicoes=[dict(falas=par, ms=round(n*1000/sr, 1)) for par, n in conflitos.items()])
+
+
+def montar(roteiro, pasta, video=None, comparar=False, legenda=None, auditoria=False):
+    if (comparar or legenda) and not video:
+        raise ValueError("Informe --video para comparar faixas ou incluir legendas.")
     roteiro = roteiro.resolve()
     dados = json.loads(roteiro.read_text(encoding="utf-8-sig"))
     if not isinstance(dados, dict):
@@ -112,18 +144,33 @@ def montar(roteiro, pasta, video=None):
         wav = pasta/"mix.wav"
         try:
             misturar(fundo, planos, wav)
+            if auditoria:
+                dados = auditar(planos, fundo.getframerate())
+                (pasta/"auditoria.json").write_text(json.dumps(dados, indent=2, ensure_ascii=False), encoding="utf-8")
         except Exception:
             wav.unlink(missing_ok=True)
             raise
     if video:
         mp4 = pasta/"previa.mp4"
         try:
-            ff("-i", video.resolve(), "-i", wav, "-map", "0:v:0", "-map", "1:a:0",
-               "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "224k",
-               "-metadata:s:a:0", "language=por", "-metadata:s:a:0", "handler_name=Português • DubExpress",
-               "-metadata:s:a:1", "handler_name=Áudio original", "-disposition:a:0", "default",
-               "-disposition:a:1", "0", "-metadata", "comment=Dublagem com auxílio de IA",
-               "-movflags", "+faststart", mp4)
+            entradas = ["-i", video.resolve(), "-i", wav]
+            mapa = ["-map", "0:v:0", "-map", "1:a:0"]
+            opcoes = ["-c:v", "copy", "-c:a", "aac", "-b:a", "224k",
+                      "-metadata:s:a:0", "language=por", "-metadata:s:a:0", "handler_name=Português • DubExpress",
+                      "-disposition:a:0", "default", "-disposition:a:1", "0"]
+            if comparar:
+                # O vídeo de comparação tem a versão anterior na primeira faixa e o original na segunda.
+                mapa += ["-map", "0:a:1", "-map", "0:a:0"]
+                opcoes += ["-c:a:1", "copy", "-c:a:2", "copy", "-disposition:a:2", "0",
+                           "-metadata:s:a:2", "handler_name=Português • Versão anterior"]
+            else:
+                mapa += ["-map", "0:a:0?"]
+            if legenda:
+                entradas += ["-i", legenda.resolve()]
+                mapa += ["-map", "2:s:0"]
+                opcoes += ["-c:s", "mov_text", "-metadata:s:s:0", "language=por", "-disposition:s:0", "0"]
+            ff(*entradas, *mapa, *opcoes, "-metadata:s:a:1", "handler_name=Áudio original",
+               "-metadata", "comment=Dublagem com auxílio de IA", "-movflags", "+faststart", mp4)
         except Exception:
             mp4.unlink(missing_ok=True)
             raise
@@ -135,9 +182,12 @@ if __name__ == "__main__":
     parser.add_argument("roteiro", type=Path)
     parser.add_argument("saida", type=Path)
     parser.add_argument("--video", type=Path, help="Vídeo sincronizado, com a mesma duração do fundo")
+    parser.add_argument("--comparar", action="store_true", help="Vídeo com dublagem anterior e áudio original, nessa ordem")
+    parser.add_argument("--legenda", type=Path, help="SRT UTF-8 da nova montagem")
+    parser.add_argument("--auditar", action="store_true", help="Medir sobreposições em auditoria.json")
     args = parser.parse_args()
     try:
-        n = montar(args.roteiro, args.saida, args.video)
+        n = montar(args.roteiro, args.saida, args.video, args.comparar, args.legenda, args.auditar)
     except (OSError, ValueError, KeyError, RuntimeError, EOFError, wave.Error) as erro:
         parser.error(str(erro))
     print(f"{n} tomadas montadas em {args.saida}.")

@@ -179,6 +179,7 @@ def fidelidade(ingles, texto, essenciais):
     ("mean" e "crazy" não cabem os dois em "louca").
     """
     faltas, usados, alvo = perdas_do_glossario(ingles, texto), set(), _chave(texto)
+    validos = 0
     if perguntas_que_contam(ingles) > texto.count("?"):
         faltas.append("uma pergunta")
     for item in essenciais if isinstance(essenciais, list) else []:
@@ -187,14 +188,18 @@ def fidelidade(ingles, texto, essenciais):
         en = item["en"].strip()
         if not en or all(w in MULETAS for w in _palavras(en)) or _chave(en) not in _chave(ingles):
             continue
+        validos += 1
         pt = item.get("pt")
         trecho = _chave(pt) if isinstance(pt, str) else ""
         if not trecho or trecho not in alvo or trecho in usados:
             if not (en.endswith("?") and "uma pergunta" in faltas) and \
                     not any(f in en.lower() for f in faltas):
-                faltas.append(en.strip(" ?!.,"))
+                faltas.append(en.strip(" ?!.,") or "avaliação inconclusiva")
         else:
             usados.add(trecho)
+    if not isinstance(essenciais, list) or (not validos and any(
+            w not in MULETAS for w in _palavras(ingles))):
+        faltas.append("avaliação inconclusiva")
     return faltas
 
 
@@ -334,8 +339,11 @@ def pedido(falas, k, contexto=3, com_traducao=False):
     if outro:
         com = f" Fala com: {outro['nome']}" + (f" ({GENERO[outro['genero']]})." if outro.get("genero") in GENERO else ".")
     duracao = f["end"] - f["start"]
+    from intencao import atos
+    riscos = atos(f["source_text"])
+    direcao = (" Preserve a intenção no contexto: " + ", ".join(riscos) + ".") if riscos else ""
     tom = " Fala gritada ou muito intensa." if f.get("expressao", 0) >= .68 else ""
-    return (f"Cena:\n" + "\n".join(cena) + f"\n\nQuem fala: {quem}.{com}{tom}\n"
+    return (f"Cena:\n" + "\n".join(cena) + f"\n\nQuem fala: {quem}.{com}{tom}{direcao}\n"
             f"Tempo disponível: {duracao:.1f} s (cerca de {max(2, round(duracao * 5.5))} sílabas).\n"
             f"Fala em inglês: \"{f['source_text'].strip()}\"\nRascunho: \"{f['target_text'].strip()}\"")
 

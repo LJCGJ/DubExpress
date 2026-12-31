@@ -1,5 +1,47 @@
 # DubExpress 0.1 • laboratório local de dublagem
 
+## Rodada 29 • direção e comparação de dublagens
+
+A R29 oferece dois caminhos. O modo completo interpreta um vídeo novo e aceita
+correções de direção. A montagem reproduz gravações já escolhidas em uma sessão.
+O exemplo de 47,6 segundos foi dirigido e editado manualmente com material da
+V4 revisada, da R28 e de tomadas alternativas. Ele serve de referência de escuta.
+O resultado automático depende das vozes e dos modelos locais.
+
+### Reproduzir a sessão de exemplo
+
+Extraia o pacote privado `DubExpress-Sessao-R29.zip` em `resultados`.
+Use Python 3.11 ou superior com NumPy e FFmpeg no PATH ou em `DUB_FFMPEG`.
+Na raiz do repositório, use uma pasta de saída nova.
+
+~~~powershell
+python montagem.py resultados/R29/cena.json resultados/escuta29 --video resultados/R29/anterior.mp4 --comparar --legenda resultados/R29/revisada.srt --auditar
+~~~
+
+- `previa.mp4` traz a montagem nova, o inglês e a dublagem anterior, nessa ordem. Para usar outro vídeo com `--comparar`, a entrada precisa ter a dublagem anterior na primeira faixa e o original na segunda, ambos compatíveis com MP4.
+- `mix.wav` é a soma das pistas PCM. A montagem confere os hashes das vozes antes de misturá-las.
+- `auditoria.json` mostra coincidências entre trechos ativos das tomadas. A medição considera blocos de 10 ms acima de −28 dB em relação ao bloco mais forte de cada gravação. Respirações e efeitos podem afetar a leitura. Confira a cena de ouvido.
+- Para ouvir sem instalar nada, use o MP4 já montado. As mídias ficam fora do Git.
+
+### Corrigir o diálogo antes da síntese
+
+No modo completo, passe `-Direcao` no PowerShell ou `--direcao` em `completo.py`.
+Use [exemplos/direcao.json](exemplos/direcao.json) como modelo e confira os IDs, os tempos em segundos e a transcrição em `segments.json` do seu projeto. Os tempos do exemplo pertencem ao vídeo longo. Para uma versão recortada, ajuste o início e o fim de cada parte.
+
+~~~powershell
+python completo.py resultados/projeto resultados/revisao --direcao exemplos/direcao.json --revisar
+~~~
+
+Cada ID recebe uma lista de partes. O inglês das partes, lido em ordem, deve coincidir com a transcrição do segmento. `texto` define a adaptação em português. Os campos opcionais `inicio`, `fim`, `personagem` (nome ou ID) e `estilo` controlam a interpretação. Se duas partes forem separadas pela fala de outra pessoa, inclua também a correção da fala intermediária quando necessário. As janelas dirigidas são preservadas no replanejamento. Se uma fala exceder a janela, o relatório indica o problema. Revise o roteiro e as vozes antes de renderizar.
+
+### Mudanças no modo completo
+
+- O modo equilibrado encaminha também convites, ameaças, ordens, perguntas em sequência e algumas decisões de diálogo ao modelo maior. Regras específicas sinalizam trocas de intenção. Um parecer ausente ou sem itens válidos em uma fala de conteúdo fica inconclusivo. Confira os casos com contexto.
+- A análise de fidelidade no relatório acompanha o texto efetivamente escolhido. Uma alternativa curta pode ser usada quando empata com o rascunho sem perda detectada.
+- O perfil contido é usado quando disponível. O modo completo separa tensão de urgência com pelo menos dois segundos adequados de cada registro. Se faltar material, pode compartilhar o perfil intenso do mesmo personagem.
+- O último recurso respeita os tetos configurados. O padrão é 1,08× no encaixe normal e 1,15× na segunda tentativa. Uma fala ainda pode ultrapassar o tempo e exigir revisão.
+- No Windows, a sondagem de dependências captura falhas de importação no próprio Python antes de decidir se precisa instalar os pacotes.
+
 ## Dublar um vídeo pelo PowerShell sem instalador
 
 No Windows 10/11 x64 com suporte a AVX2, abra o terminal do VS Code na pasta do projeto. Use uma sessão autorizada para scripts e aplicativos portáteis. Não execute Abrir.cmd neste modo. A entrada é um vídeo local em inglês com áudio. Substitua o caminho do exemplo pelo seu.
@@ -87,10 +129,10 @@ Quando a primeira leva não é aprovada, o programa tenta outras configurações
 
 **Encaixe: nenhuma fala é descartada.** O programa para na primeira etapa que serve.
 
-1. A tomada dentro da voz original, até 1,08× (`--aceleracao-maxima`). Depois de esgotados os textos, vale até 1,15× (`--aceleracao-necessaria`). Acima disso, só no item 4.
+1. A tomada dentro da voz original, até 1,08× (`--aceleracao-maxima`). Depois de esgotados os textos, vale até 1,15× (`--aceleracao-necessaria`).
 2. A mesma, usando o silêncio depois da fala (até 0,3 s, sem encostar na seguinte).
 3. O texto encurtado. `encurtar.py` gera versões mais curtas por regras do português falado: contrações ("está" vira "tá"), muletas do começo ("Sim,", "Bem,"), o sujeito que o verbo já indica e o vocativo do fim. As duas mais curtas são sintetizadas e passam pelas etapas 1 e 2. O texto original fica no relatório e a legenda mostra o que foi dito.
-4. Se nem assim couber, a fala entra inteira, começando com o ator e seguindo além da janela. Se fosse entrar na fala seguinte, ela é acelerada só o bastante para terminar antes, até 1,25×. O relatório diz quanto ela passa do tempo e, se mesmo assim entrar na seguinte, marca o conflito para revisão.
+4. Se nem assim couber, a fala entra inteira, começando com o ator e seguindo além da janela. A aceleração respeita o maior dos dois limites configurados, inclusive no último recurso. O relatório diz quanto ela passa do tempo e, se mesmo assim entrar na seguinte, marca o conflito para revisão.
 
 Antes disso, num diálogo colado, a fala que não cabe pega o tempo que sobra na vizinha, sem começar a mais de 0,8 s de onde o ator começou. `--sem-encurtar` pula a etapa 3 e `--descartar` troca a etapa 4 pelo silêncio. As regras de encurtar não reescrevem a frase: quando elas não bastam, o conserto é revisar o texto.
 

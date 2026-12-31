@@ -1,0 +1,12 @@
+{
+  "SEG_0034": [
+    {"ingles": "Why?", "texto": "Por quê?", "inicio": 89.58, "fim": 90.05, "estilo": "natural"},
+    {"ingles": "Crazy?", "texto": "Maluca?", "inicio": 91.10, "fim": 91.69, "estilo": "tenso"}
+  ],
+  "SEG_0035": [
+    {"ingles": "I said that's enough.", "texto": "Eu disse chega!", "inicio": 90.09, "fim": 91.04, "estilo": "urgente"}
+  ],
+  "SEG_0036": [
+    {"ingles": "One more time, man.", "texto": "Repete isso!", "inicio": 91.76, "fim": 92.65, "estilo": "tenso"}
+  ]
+}

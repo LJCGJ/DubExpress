@@ -5,10 +5,8 @@ Junta as peças que já existem, sem refazer nenhuma:
 1. o **Dub** (CLI) já transcreveu, traduziu, separou a voz do fundo e disse quem
    fala. A pasta do projeto dele é a entrada daqui;
 2. o projeto vira um **roteiro** que dá para revisar antes de gastar tempo com voz;
-3. cada personagem ganha uma **referência de voz** tirada das falas que o próprio
-   Dub sintetizou para ele. Nenhuma gravação do ator do vídeo vira timbre;
-4. o **Chatterbox ONNX** interpreta cada fala. A fala original só orienta o ritmo
-   e a melodia; quando a tomada não cabe, entra a voz do Dub como reserva;
+3. a referência vem da voz original isolada ou da síntese do Dub com --vozes-do-dub;
+4. o Chatterbox ONNX interpreta cada fala com as referências do personagem;
 5. a voz é **mixada com o fundo** que o Dub separou e sai um MP4 com a dublagem,
    o áudio original em outra faixa e a legenda em português.
 
@@ -17,6 +15,7 @@ Nada é escrito na pasta do projeto do Dub.
 import argparse
 import gc
 import conferir
+import intencao
 import hashlib
 import json
 import re
@@ -135,7 +134,7 @@ def juntar_frases(linhas):
     sumiram = 0
     for g in reversed(adaptar.grupos(cena)):
         partes = [linhas[k] for k in g]
-        if any(p.get("overlapped") or not p.get("target_text") for p in partes):
+        if any(p.get("direcao") or p.get("overlapped") or not p.get("target_text") for p in partes):
             continue
 
         def emendar(textos):
@@ -182,13 +181,15 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
                      start=float(f["start"]), end=float(f["end"]),
                      source_text=f.get("source_text", ""), target_text=f["target_text"].strip(),
                      estilo="auto", semitons="auto")
-        certo = corrigir(linha["target_text"])
+        if f.get("direcao"):
+            linha.update(direcao=True, estilo=f["estilo"])
+        certo = linha["target_text"] if f.get("direcao") else corrigir(linha["target_text"])
         if certo != linha["target_text"]:
             f.setdefault("texto_do_dub", linha["target_text"])
             f["revisao"] = (f.get("revisao") + " + " if f.get("revisao") else "") + "português"
             linha["target_text"] = certo
         for chave in ("alternativas", "texto_do_dub", "personagem_anterior", "revisao", "segmentos_origem",
-                      "alternativas_conferidas", "perdas_de_sentido", "modelo_do_texto"):
+                      "alternativas_conferidas", "perdas_de_sentido", "modelo_do_texto", "avaliacao_por_texto"):
             if f.get(chave) or (chave in ("alternativas_conferidas", "perdas_de_sentido") and chave in f):
                 linha[chave] = f[chave]
         if f.get("overlapped"):
@@ -209,7 +210,7 @@ def montar_roteiro(projeto, falas, nomes, de=None, ate=None):
         teto = atual["end"] + FOLGA
         if seguinte is not None:
             teto = min(teto, seguinte["start"] - RESPIRO)
-        if teto > atual["end"]:
+        if not atual.get("direcao") and teto > atual["end"]:
             atual["end"] = round(teto, 3)
     return linhas
 
@@ -263,6 +264,9 @@ def replanejar(linhas, precisa, antes=ANTES, depois=DEPOIS, desloca=DESLOCA):
     mudancas = {}
     voz_anterior, atraso = -1e9, 0.
     for k, l in enumerate(linhas):
+        if l.get("direcao"):
+            voz_anterior = l["end"]
+            continue
         ini_ator, fim_ator = l.get("inicio_do_ator", l["start"]), l.get("fim_do_ator", l["end"])
         seguinte = linhas[k + 1] if k + 1 < len(linhas) else None
         ini, fim = l["start"] + atraso, l["end"]
@@ -276,11 +280,11 @@ def replanejar(linhas, precisa, antes=ANTES, depois=DEPOIS, desloca=DESLOCA):
         if falta > 0 and atraso == 0:  # 2. o silêncio antes
             d = max(0., min(falta, ini - (voz_anterior + RESPIRO), ini - (ini_ator - antes)))
             ini, falta, usado["antes"] = ini - d, falta - d, round(d, 3)
-            if d and k:
+            if d and k and not linhas[k - 1].get("direcao"):
                 # A janela da fala anterior termina antes de esta começar: a voz dela já tinha terminado.
                 linhas[k - 1]["end"] = round(min(linhas[k - 1]["end"], ini - RESPIRO / 2), 3)
         atraso = 0.
-        if falta > 0 and seguinte is not None:  # 3. a fala seguinte começa um pouco depois, se tem sobra
+        if falta > 0 and seguinte is not None and not seguinte.get("direcao"):  # 3. a fala seguinte começa um pouco depois, se tem sobra
             ini_s = seguinte.get("inicio_do_ator", seguinte["start"])
             sobra = (seguinte["end"] - seguinte["start"]) - precisa.get(seguinte["segment_id"], seguinte["end"] - seguinte["start"])
             d = max(0., min(falta, sobra, ini_s + desloca - seguinte["start"]))
@@ -348,6 +352,8 @@ def redistribuir(linhas, precisa=necessidade, desvio=.8, varreduras=4):
         mexeu = False
         for i in range(len(linhas) - 1):
             a, b = linhas[i], linhas[i + 1]
+            if a.get("direcao") or b.get("direcao"):
+                continue
             if b["start"] - a["end"] > .25 or a.get("overlapped") or b.get("overlapped"):
                 continue
             falta_a = pede[i] - (a["end"] - a["start"])
@@ -539,7 +545,7 @@ def revisar_personagens(falas, nomes, original, identidade):
     trocas = {}
     for f in falas:
         v, atual = vetores.get(f["segment_id"]), f.get("character_id")
-        if v is None or f["end"] - f["start"] < .5 or len(centros) < 2:
+        if f.get("reviewed") or v is None or f["end"] - f["start"] < .5 or len(centros) < 2:
             continue
         notas = {c: float(v @ m) for c, m in centros.items()}
         melhor = max(notas, key=notas.get)
@@ -570,7 +576,7 @@ def eco_de_ordem(falas, nomes):
             continue
         frase = m.group(1).strip()
         for a in reversed(falas[max(0, k - 6):k]):
-            if b["start"] - a["end"] > 10 or a.get("character_id") == b["character_id"]:
+            if a.get("reviewed") or b["start"] - a["end"] > 10 or a.get("character_id") == b["character_id"]:
                 continue
             dita = limpo(a.get("source_text"))
             curta = a["end"] - a["start"] < 1. or (a.get("speaker_status") in ("unknown", "uncertain") and not a.get("reviewed"))
@@ -647,7 +653,9 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
             return []
         chave = (k, texto)
         if chave not in perdas:
-            perdas[chave] = juiz.fidelidade(cena[k]["source_text"], texto)
+            ingles = cena[k]["source_text"]
+            perdas[chave] = list(dict.fromkeys(
+                intencao.alertas(ingles, texto) + juiz.fidelidade(ingles, texto)))
         return perdas[chave]
 
     def fora(f):
@@ -684,7 +692,8 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
                 curta = None
         if normal:
             falta_nova, falta_atual = perdeu(k, normal), perdeu(k, cena[k]["target_text"])
-            if len(falta_nova) > len(falta_atual):
+            if len(falta_nova) > len(falta_atual) or (
+                    juiz is not None and set(intencao.alertas(cena[k]["source_text"], normal)) - set(falta_atual)):
                 recusar(k, f"normal: «{normal}» (perdeu: {', '.join(falta_nova)})")
                 f["proposta_recusada"] = f"«{normal}»: perdeu {', '.join(falta_nova)}"
                 normal = None
@@ -728,17 +737,20 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
                 if v not in candidatas and v != cena[k]["target_text"]:
                     candidatas.append(v)
         aceitas, base = [], set(perdeu(k, cena[k]["target_text"]))
-        for v in candidatas:
+        por_texto = {cena[k]["target_text"]: sorted(base)}
+        for v in dict.fromkeys(candidatas):
             a_mais = [p for p in perdeu(k, v) if p not in base]
             if a_mais:
                 recusar(k, f"curta: «{v}» (perdeu: {', '.join(a_mais)})")
             else:
                 aceitas.append(v)
+                por_texto[v] = perdeu(k, v)
+        f["avaliacao_por_texto"] = por_texto
         f["alternativas"] = aceitas
         f["alternativas_conferidas"] = True
         f["perdas_de_sentido"] = sorted(base)
 
-    dentro = [k for k, f in enumerate(falas) if not fora(f) and cena[k]["source_text"].strip()
+    dentro = [k for k, f in enumerate(falas) if not f.get("direcao") and not fora(f) and cena[k]["source_text"].strip()
               and cena[k]["target_text"] and f.get("kind") != "singing"]
     for n, k in enumerate(dentro):
         proposta(k, adaptador, "contexto")
@@ -747,7 +759,7 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
     refeitas = []
     if maior is not None:
         refeitas = [k for k in dentro if maior_em == "todas" or falas[k].get("perdas_de_sentido")
-                    or cena[k]["expressao"] >= INTENSA]
+                    or cena[k]["expressao"] >= INTENSA or intencao.atos(cena[k]["source_text"])]
         pendentes = list(refeitas)
         for volta in range(2):
             if not pendentes:
@@ -774,10 +786,16 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
                 if cena[k]["target_text"] != antes:
                     curta_ = len(cena[k]["source_text"].split()) < 3
                     nova, velha = len(perdeu(k, cena[k]["target_text"])), len(perdeu(k, antes))
-                    if nova > velha or (curta_ and nova >= velha):
-                        falta = perdeu(k, cena[k]["target_text"])
-                        recusar(k, f"normal: «{cena[k]['target_text']}» (perdeu: {', '.join(falta)})")
-                        f["proposta_recusada"] = f"«{cena[k]['target_text']}»: perdeu {', '.join(falta)}"
+                    texto_novo = cena[k]["target_text"]
+                    risco_novo = set(intencao.alertas(cena[k]["source_text"], texto_novo)) - set(perdeu(k, antes))
+                    if nova > velha or risco_novo or (curta_ and nova >= velha):
+                        falta = perdeu(k, texto_novo)
+                        motivo = "perdeu: " + ", ".join(falta) if falta else "empate com o texto anterior"
+                        recusar(k, f"normal: «{texto_novo}» ({motivo})")
+                        if not falta and len(texto_novo) < len(antes):
+                            f.setdefault("alternativas", []).insert(0, texto_novo)
+                        if falta:
+                            f["proposta_recusada"] = f"«{texto_novo}»: perdeu {', '.join(falta)}"
                         f["target_text"] = cena[k]["target_text"] = antes
                         f["revisao"] = f.get("revisao_do_pequeno")
                         if antes == f.get("texto_do_dub", antes):
@@ -796,7 +814,7 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
     for k in dentro:
         for chave in ("proposta_recusada", "texto_do_pequeno", "revisao_do_pequeno", "alternativas_antes"):
             falas[k].pop(chave, None)
-    return mudancas, recusas, [falas[k]["segment_id"] for k in refeitas]
+    return mudancas, {k: list(dict.fromkeys(v)) for k, v in recusas.items()}, [falas[k]["segment_id"] for k in refeitas]
 
 
 def referencias_originais(falas, nomes, original, pasta, reserva, identidade=None, medida=None, tons=None):
@@ -815,6 +833,7 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
     """
     pasta.mkdir(parents=True, exist_ok=True)
     limpas = {}
+    exp_por_audio = {}
     ordenadas = sorted(falas, key=lambda f: f["start"])
     for k, f in enumerate(ordenadas):
         c = nomes.get(f.get("character_id"), f.get("character_id"))
@@ -833,6 +852,7 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
         x = x[b[0][0]:b[-1][1]]
         nivel = _nivel(x)
         if len(x) >= .7 * SR and nivel is not None:
+            exp_por_audio[id(x)] = (medida or {}).get(f["segment_id"])
             limpas.setdefault(c, []).append((x, nivel, intensidade(x), f["segment_id"]))
 
     recusadas, gritos, divididos = set(), None, {}
@@ -912,9 +932,18 @@ def referencias_originais(falas, nomes, original, pasta, reserva, identidade=Non
             perfil["tenso"] = perfil["urgente"] = f"vozes/{c}.intensa.wav"
             # Perfil próprio para a fala aguda (grito, susto) e para a firme (raiva), quando
             # há fala limpa bastante de cada uma. Senão, as duas dividem a gravação intensa.
-            for estilo_, arquivo in (("urgente", "urgente"), ("tenso", "tensa")):
+            for estilo_, arquivo in (("urgente", "urgente"), ("tenso", "tenso")):
                 if gravar(divididos.get(c, {}).get(estilo_, []), pasta / f"{c}.{arquivo}.wav", 2.):
                     perfil[estilo_] = f"vozes/{c}.{arquivo}.wav"
+            # Sem a medida de tom, a divisão é pela intensidade: grito de um lado, tensão do outro.
+            # Só quando há material suficiente nos dois registros.
+            if perfil["tenso"] == perfil["urgente"]:
+                urgentes = [x for x in intensa if (exp_por_audio.get(id(x)) or 0) >= .84]
+                tensas = [x for x in intensa if INTENSA <= (exp_por_audio.get(id(x)) or 0) < .84]
+                if min(sum(map(len, urgentes)), sum(map(len, tensas))) >= 2 * SR:
+                    for estilo_, grupo in (("urgente", urgentes), ("tenso", tensas)):
+                        gravar(grupo, pasta / f"{c}.{estilo_}.wav", 2.)
+                        perfil[estilo_] = f"vozes/{c}.{estilo_}.wav"
         if gravar(contida, pasta / f"{c}.contida.wav", 2.5):
             perfil["contido"] = f"vozes/{c}.contida.wav"
         mapa[c] = perfil
@@ -1011,7 +1040,17 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
              f"{len(dados['nao_couberam'])} passando do tempo, {len(dados['conflitos'])} em conflito com a fala seguinte, "
              f"{len(dados['pendentes'])} sem dublagem.", ""]
     por_id = {l["segment_id"]: l for l in linhas}
-    texto += tabela("Personagens corrigidos pela voz", ["Tempo", "Fala", "Era de", "Passou para", "Texto"],
+    texto += tabela("Conferir a ordem das falas", ["Tempo", "Fala", "Motivo"],
+                    [(hora(l["start"]), l["segment_id"], "Perguntas muito próximas. Confira se há uma interrupção.")
+                     for l in linhas if (l.get("source_text") or "").count("?") > 1
+                     and l["end"] - l["start"] < 1.5], "Nenhuma.")
+    texto += tabela("Revisar atribuição de voz", ["Tempo", "Fala", "Personagem", "Texto"],
+                    [(hora(l["start"]), l["segment_id"], l["character_id"], l["target_text"])
+                     for l in linhas if not l.get("direcao") and
+                     (l.get("speaker_status") in ("unknown", "uncertain") or
+                      l.get("fim_do_ator", l["end"]) - l.get("inicio_do_ator", l["start"]) <= .7)],
+                    "Nenhuma.")
+    texto += tabela("Personagens corrigidos", ["Tempo", "Fala", "Era de", "Passou para", "Texto"],
                     [(hora(r["inicio"]), r["id"], por_id[r["id"]]["personagem_anterior"], r["personagem"], r["texto"])
                      for r in relatorio if por_id.get(r["id"], {}).get("personagem_anterior")], "Nenhum.")
     texto += tabela("Frases que estavam partidas e foram dubladas inteiras", ["Tempo", "Falas", "Texto"],
@@ -1043,18 +1082,21 @@ def relatorio_da_rodada(relatorio, dados, vozes, destino, linhas=(), recusas_de_
                           r.get("ouvido", ""), r.get("configuracoes_tentadas", 1), len(r.get("tomadas", {})))
                          for r in conferidas if r["faixa"] != "aprovada" or r.get("configuracoes_tentadas", 1) > 1],
                         "Todas aprovadas na primeira configuração.")
-    conferidas_ = [r for r in relatorio if "perdas_de_sentido" in por_id.get(r["id"], {})]
+    conferidas_ = [r for r in falas if "perdas_de_sentido" in por_id.get(r["id"], {})]
     if conferidas_:
-        com_perda = [r for r in conferidas_ if por_id[r["id"]]["perdas_de_sentido"]]
-        # O texto dublado pode ser uma alternativa mais curta: ela só entrou se não perdia mais que o roteiro.
+        pendentes = []
+        for r in conferidas_:
+            linha = por_id[r["id"]]
+            avaliacoes = linha.get("avaliacao_por_texto", {linha["target_text"]: linha["perdas_de_sentido"]})
+            alertas = avaliacoes.get(r["texto"], ["texto final sem avaliação"])
+            if alertas:
+                pendentes.append((hora(r["inicio"]), r["id"], linha.get("source_text", ""), r["texto"],
+                                  ", ".join(alertas)))
         texto += ["## Fidelidade da tradução", "",
-                  "Medida separada do reconhecimento de palavras: o modelo de texto lista o que a fala em inglês diz "
-                  "(objetos, ações, insultos, ameaças, negações, perguntas) e o programa confere se cada item está no texto em português. "
-                  "Versão curta que perde mais do que o texto do roteiro não é usada.", "",
-                  f"{len(conferidas_) - len(com_perda)} de {len(conferidas_)} falas sem perda de sentido encontrada.", ""]
-        texto += tabela("Falas com perda de sentido", ["Tempo", "Fala", "Inglês", "Texto dublado", "Faltou"],
-                        [(hora(r["inicio"]), r["id"], por_id[r["id"]].get("source_text", ""), r["texto"],
-                          ", ".join(por_id[r["id"]]["perdas_de_sentido"])) for r in com_perda], "Nenhuma.")
+                  f"{len(conferidas_) - len(pendentes)} de {len(conferidas_)} falas sem alerta na verificação automática. "
+                  "Confira também o sentido no contexto e a interpretação.", ""]
+        texto += tabela("Falas para conferir", ["Tempo", "Fala", "Inglês", "Texto dublado", "Alerta"],
+                        pendentes, "Nenhuma.")
     if dados.get("texto"):
         t = dados["texto"]
         texto += ["## Desempenho da etapa de texto", "",
@@ -1203,6 +1245,8 @@ def rodar(a):
         raise ValueError("O projeto não tem a voz separada do fundo. Rode o Dub no nível médio ou alto.")
 
     trocas, mudancas, recusas_de_texto, desempenho = {}, {}, {}, {}
+    if a.roteiro and a.direcao:
+        raise ValueError("Escolha --roteiro ou --direcao.")
     if a.roteiro:
         # Roteiro já revisado. As vozes ficam ao lado dele, de uma execução anterior.
         linhas = json_ler(a.roteiro.resolve())
@@ -1235,8 +1279,14 @@ def rodar(a):
         for i, antigo in citados.items():
             print(f"Personagem corrigido pelo diálogo: {i} era de {antigo}.")
         trocas.update(citados)
-        # As referências de voz saem das falas como o Dub as cortou; o roteiro, das frases inteiras.
+        # A base sintética é uma reserva por personagem. Um corte manual não
+        # pode eliminar a única referência existente nem virar áudio de reserva.
         import copy
+        referencias_dub = montar_roteiro(projeto, copy.deepcopy(falas), nomes)
+        if a.direcao:
+            from direcao import aplicar
+            falas = aplicar(falas, nomes, json_ler(a.direcao), len(original) / SR)
+        # As referências de voz saem das falas como o Dub as cortou; o roteiro, das frases inteiras.
         falas_do_dub = copy.deepcopy(falas)
         juntadas = juntar_frases(falas)
         if juntadas:
@@ -1297,8 +1347,7 @@ def rodar(a):
             raise ValueError("Nenhuma fala para dublar nesse trecho.")
         preparo.mkdir(parents=True)
         # A voz de cada personagem sai de todas as falas dele, não só do trecho pedido.
-        todas = montar_roteiro(projeto, falas_do_dub, nomes)
-        mapa, avisos_voz = montar_referencias(todas, preparo / "vozes")
+        mapa, avisos_voz = montar_referencias(referencias_dub, preparo / "vozes")
         if not a.vozes_do_dub:
             # Padrão, como na V4: a voz clonada é a do próprio personagem no vídeo.
             mapa, extras, recusadas = referencias_originais(
@@ -1316,6 +1365,10 @@ def rodar(a):
                     l["expressao"] = medida[l["segment_id"]]
                 # Fala calma: referência normal e nenhum exemplo em inglês, para não trazer
                 # sotaque. Fala intensa: referência emocional e a fala do ator como guia.
+                if l.get("direcao") and l["estilo"] != "auto":
+                    l["expressao"] = ESTILOS[l["estilo"]]
+                    l["guia_so_se_preciso"] = l["estilo"] not in ("tenso", "urgente")
+                    continue
                 l["estilo"] = estilo_da_fala(l.get("expressao", 0), tons.get(l["segment_id"]))
                 if l["segment_id"] in tons:
                     l["tom_relativo_st"] = tons[l["segment_id"]]
@@ -1385,12 +1438,10 @@ def rodar(a):
     video = a.video or (Path(meta["video"]) if meta.get("video") and Path(meta["video"]).is_file() else None)
     final = mixar(pasta, fundo, ler(guia), video, linhas, relatorio)
     dados = resumo(relatorio, avisos_voz)
-    json_gravar(pasta / "resumo.json", dados)
     por_cima = sobreposicoes_de_voz(pasta, linhas, relatorio)
     dados.update(personagens_corrigidos=sorted(trocas), traducao_revisada=sorted(mudancas),
                  conflitos_de_voz=por_cima, janelas_refeitas=janelas,
                  atraso_acumulado_ms=round(1000 * max(0., linhas[-1]["start"] - linhas[-1].get("inicio_do_ator", linhas[-1]["start"]))))
-    json_gravar(pasta / "resumo.json", dados)
     if desempenho:
         dados["texto"] = desempenho
     if a.comparar and conferencia(a):
@@ -1399,6 +1450,8 @@ def rodar(a):
         dados["comparacao"] = dict(arquivo=a.comparar.name, falas=comparar_com_referencia(
             ouvinte.transcrever(trilha), relatorio, a.comparar_deslocamento, a.comparar_duracao))
         del ouvinte
+    dados["direcao_manual"] = [l["segment_id"] for l in linhas if l.get("direcao")]
+    json_gravar(pasta / "resumo.json", dados)
     relatorio_da_rodada(relatorio, dados, json_ler(vozes), pasta / "relatorio.md", linhas, recusas_de_texto)
     print(f"{dados['dubladas']}/{dados['falas']} falas dubladas, {dados['interpretadas']} interpretadas "
           f"({dados['entonacao_guiada']} seguindo a fala original), {dados['voz_de_reserva']} com a voz de reserva.")
@@ -1415,6 +1468,7 @@ def parser():
     p.add_argument("--video", type=Path, help="Vídeo de origem, se o do projeto mudou de lugar")
     p.add_argument("--modelo-onnx", type=Path, default=Path(__file__).resolve().parent / "modelos" / "chatterbox")
     p.add_argument("--revisar", action="store_true", help="Só gera roteiro.json e as vozes, para conferir antes")
+    p.add_argument("--direcao", type=Path, help="JSON com falas revisadas, antes da tradução")
     p.add_argument("--roteiro", type=Path, help="Roteiro revisado, gerado antes com --revisar")
     p.add_argument("--tomadas", type=int, choices=[1, 2, 3], default=2)
     p.add_argument("--aceleracao-maxima", type=float, default=LIMITE, metavar="X",
