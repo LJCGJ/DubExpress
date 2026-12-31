@@ -67,3 +67,12 @@ class Montagem(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "silêncio"):
             self.executar(self.fala)
         self.assertFalse((self.destino/"mix.wav").exists())
+
+    def test_auditoria_mede_voz_e_ignora_silencio(self):
+        trilha = np.zeros_like(self.x)
+        trilha[:160] = 4000
+        self.gravar("fala.wav", trilha)
+        p = self.raiz/"fala.wav"
+        planos = [(0, 400, "A", p), (80, 480, "B", p), (240, 640, "C", p)]
+        self.assertEqual(montagem.auditar(planos, 8000)["sobreposicoes"],
+                         [dict(falas=("A", "B"), ms=10.)])

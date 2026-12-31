@@ -29,6 +29,7 @@ param(
     [Parameter(ParameterSetName='Dublar')][string]$ModeloTexto,
     # Opcional, com -ModeloTexto: segundo modelo GGUF, maior, so para as falas problematicas e as intensas.
     [Parameter(ParameterSetName='Dublar')][string]$ModeloTextoMaior,
+    [Parameter(ParameterSetName='Dublar')][string]$Direcao,
     [switch]$Offline
 )
 
@@ -38,6 +39,9 @@ if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
     throw 'Esta entrada requer Windows x64.'
 }
 if ($PSCmdlet.ParameterSetName -eq 'Dublar') {
+    if ($Direcao -and (-not $Completo -or -not (Test-Path -LiteralPath $Direcao -PathType Leaf))) {
+        throw 'Use -Direcao com -Completo e um JSON local existente.'
+    }
     if (-not (Test-Path -LiteralPath $Video -PathType Leaf)) {
         throw "Video local nao encontrado: $Video"
     }
@@ -102,6 +106,22 @@ function Executar-Dub([string[]]$Parametros) {
     }
 }
 
+# No Windows PowerShell 5.1, stderr redirecionado pode interromper a funcao
+# com ErrorActionPreference=Stop antes de o script examinar LASTEXITCODE.
+function Testar-Modulos([string]$Python, [string[]]$Modulos) {
+    $verificar = @'
+import importlib, sys
+try:
+    for nome in sys.argv[1:]:
+        importlib.import_module(nome)
+except (ImportError, OSError) as erro:
+    print(f'{nome}: {erro}')
+    sys.exit(1)
+'@
+    & $Python -c $verificar @Modulos | Out-Host
+    return ($LASTEXITCODE -eq 0)
+}
+
 function Obter-Python {
     # Ambiente proprio do modo completo, dentro da pasta do projeto.
     $venv = Join-Path $PSScriptRoot '.venv-onnx'
@@ -116,12 +136,13 @@ function Obter-Python {
         if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel criar o ambiente. Confira se o Python 3.12 x64 esta instalado.' }
     }
     # Out-Host: a saida de um programa dentro de uma funcao viraria parte do valor devolvido.
-    & $py -c 'import onnxruntime, tokenizers, numpy, faster_whisper, scipy, parselmouth' 2>$null | Out-Host
-    if ($LASTEXITCODE -ne 0) {
+    $modulos = @('onnxruntime', 'tokenizers', 'numpy', 'faster_whisper', 'scipy', 'parselmouth')
+    if (-not (Testar-Modulos $py $modulos)) {
         if ($Offline) { throw 'Dependencias ausentes. Rode uma vez com -Completo e internet.' }
         Write-Host 'Instalando as dependencias do modo completo...'
         & $py -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot 'requirements-onnx.txt') -r (Join-Path $PSScriptRoot 'requirements-conferencia.txt') -r (Join-Path $PSScriptRoot 'requirements-timbre.txt') | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'A instalacao das dependencias falhou. Veja a mensagem acima.' }
+        if (-not (Testar-Modulos $py $modulos)) { throw 'Dependencias indisponiveis apos instalar. Veja o modulo acima.' }
     }
     return $py
 }
@@ -138,12 +159,12 @@ function Executar-Completo([string]$Projeto, [string]$Destino, [string]$Origem) 
     $extras = @()
     if ($ModeloTexto) {
         $gguf = (Resolve-Path -LiteralPath $ModeloTexto -ErrorAction Stop).Path
-        & $py -c 'import llama_cpp' 2>$null | Out-Host
-        if ($LASTEXITCODE -ne 0) {
+        if (-not (Testar-Modulos $py @('llama_cpp'))) {
             if ($Offline) { throw 'Falta o llama-cpp-python. Rode uma vez com -ModeloTexto e internet.' }
             Write-Host 'Instalando o leitor do modelo de texto...'
             & $py -m pip install --disable-pip-version-check --only-binary llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r (Join-Path $PSScriptRoot 'requirements-texto.txt') | Out-Host
             if ($LASTEXITCODE -ne 0) { throw 'A instalacao do llama-cpp-python falhou. Veja a mensagem acima.' }
+            if (-not (Testar-Modulos $py @('llama_cpp'))) { throw 'Falha ao carregar llama_cpp.' }
         }
         $extras = @('--modelo-texto', $gguf)
         if ($ModeloTextoMaior) {
@@ -152,6 +173,7 @@ function Executar-Completo([string]$Projeto, [string]$Destino, [string]$Origem) 
         }
         Write-Host 'A traducao sera revisada com o contexto da cena. Conte cerca de 10 segundos por fala.'
     }
+    if ($Direcao) { $extras += @('--direcao', (Resolve-Path -LiteralPath $Direcao).Path) }
     Write-Host 'Interpretando as falas. Em CPU, conte varios segundos por fala.'
     & $py $programa $Projeto $Destino --modelo-onnx $voz --video $Origem @extras | Out-Host
     # 0 = todas as falas; 2 = alguma ficou sem dublagem (o MP4 existe e o painel mostra qual).

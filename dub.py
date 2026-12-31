@@ -212,8 +212,12 @@ def escolher_com_folga(opcoes, reserva, n, guia, teto, so_na_boca=False):
 DUVIDA = "O reconhecedor ouviu outra coisa"
 # Acima disto, a tomada tem tom demais longe da mediana: soa grave e aguda na mesma fala.
 OSCILA = .25
-# Até quanto acelerar a fala que não coube, só para ela não invadir a seguinte.
-SEM_CONFLITO = 1.25
+def motivo_descarte(duracoes, janela, limite):
+    menor = min(duracoes)
+    medida = f"{menor:.2f} s em janela de {janela:.2f} s".replace(".", ",")
+    if menor > janela * limite:
+        return "não coube nem no limite de velocidade: " + medida
+    return "não selecionada na comparação de tomadas: " + medida
 
 
 # Palavras que o modelo de voz não consegue dizer como estão escritas. Em seis tomadas
@@ -366,6 +370,9 @@ def executar(a):
         from timbre import ajustar, perfis
     if not LIMITE <= a.aceleracao_maxima <= 1.30:
         raise ValueError("--aceleracao-maxima vai de 1.08 a 1.30.")
+    emergencia = getattr(a, "aceleracao_necessaria", None)
+    if emergencia is not None and not 1 <= emergencia <= 1.30:
+        raise ValueError("--aceleracao-necessaria vai de 1 a 1.30.")
     if a.entonacao and not (a.modelo_onnx and original is not None):
         raise ValueError("--entonacao exige --modelo-onnx e uma guia de voz isolada.")
     if a.modelo_onnx:
@@ -486,14 +493,18 @@ def executar(a):
                 outra = None
                 if isinstance(perfil, dict):
                     outra = next((perfil[e] for e in ("natural", "tenso") if e in perfil and perfil[e] != ref), None)
-                # Do que as regras pedem ao que ainda não foi tentado: outra referência,
-                # depois a guia do ator com cada uma. Sem repetir combinação.
+                # Esgota a referência do registro pedido antes de trocar de voz.
                 configuracoes = [(ref, entonacao)]
                 # Fala intensa: antes de trocar de referência, a voz intensa sem a guia do ator.
                 # A guia é o que mais atrapalha a pronúncia; a referência é o que dá a emoção.
                 if ex >= FALA_INTENSA and entonacao is not None:
                     configuracoes.append((ref, None))
-                for ref_, guia_ in ((outra or ref, None), (ref, guia_extra), (outra, guia_extra)):
+                if outra:
+                    combinacoes = [(ref, guia_extra), (outra, None), (outra, guia_extra)]
+                else:
+                    # Sem alternativa, mantenha a segunda tentativa com sementes novas.
+                    combinacoes = [(ref, None), (ref, guia_extra)]
+                for ref_, guia_ in combinacoes:
                     if not ref_:
                         continue
                     repetida = any(c[0] == ref_ and (c[1] is None) == (guia_ is None) for c in configuracoes)
@@ -657,9 +668,9 @@ def executar(a):
                         break
                     try:
                         achou = decidir(opcoes, dito, APROVA, a.aceleracao_maxima), dito
-                        # Fala intensa aprovada só com a voz que não combina: antes de aceitar,
-                        # a voz intensa ganha mais uma chance, sem a guia do ator.
-                        if ex >= FALA_INTENSA and achou[0][0][1] not in casadas and \
+                        # Aprovação só com a voz que não combina: antes de aceitar,
+                        # a referência pedida ganha mais uma chance.
+                        if achou[0][0][1] not in casadas and \
                                 cfg + 1 < len(configuracoes) and configuracoes[cfg + 1][0] == ref:
                             reserva_de_emocao, achou = achou, None
                             continue
@@ -717,6 +728,8 @@ def executar(a):
                             expressoes[novo] = expressoes.get(nome_, ex)
                             if nome_ in notas:
                                 notas[novo], ouvidos[novo] = notas[nome_], ouvidos[nome_]
+                            if nome_ in casadas:
+                                casadas.add(novo)
                             if nome_ in guiadas:
                                 guiadas.add(novo)
                             if nome_ in fracas:
@@ -766,19 +779,21 @@ def executar(a):
                 cabe_antes = max(1, proxima - round(.08*SR) - ini)
                 if len(fala) / taxa > cabe_antes:
                     # Último recurso: só para não falar por cima da fala seguinte.
-                    taxa = min(SEM_CONFLITO, len(fala) / cabe_antes + .01)
+                    taxa = min(necessaria, len(fala) / cabe_antes + .01)
                 fala = dinamica(tempo(fala, taxa) if taxa > 1.005 else fala, g)
                 passa = (ini + len(fala) - fim) / SR
                 invade = (ini + len(fala) - proxima) / SR
                 y = np.zeros(n, "f")
                 y[:min(n, len(fala))] = fala[:n]
                 sobra = fala[n:]
-                info = dict(taxa=round(float(taxa), 4), passa_da_janela_s=round(passa, 2),
-                            folga_ms=-round(passa*1000), blocos=len(blocos(fala)))
-                alertas = []
-                extras = [f"Não coube: passa {passa:.2f} s do tempo da fala.".replace(".", ",", 1)]
-                if taxa > necessaria + .001:
-                    extras.append(f"Acelerada a {taxa:.2f}× para não entrar na fala seguinte.".replace(".", ",", 1))
+                info = dict(taxa=round(float(taxa), 4), folga_ms=-round(passa*1000),
+                            blocos=len(blocos(fala)), ultimo_recurso=True)
+                alertas, extras = [], []
+                if passa > 0:
+                    info["passa_da_janela_s"] = round(passa, 5)
+                    extras.append(f"Não coube: passa {max(1, round(passa*1000))} ms do tempo da fala.")
+                else:
+                    extras.append("Tomada de último recurso. Confira a pronúncia e o encaixe.")
                 if invade > 0:
                     extras.append(f"Conflito: entra {invade:.2f} s na fala seguinte. Revise o texto.".replace(".", ",", 1))
                     r["conflito"] = True
@@ -801,8 +816,7 @@ def executar(a):
                     elif not boas:
                         motivo = f"pronúncia: a melhor tomada foi entendida em {round(100 * max(notas.get(n_, 0) for n_, _ in opcoes_))}%"
                     else:
-                        motivo = (f"não coube: a tomada mais curta com boa pronúncia tem {min(boas):.2f} s "
-                                  f"e a janela tem {n / SR:.2f} s").replace(".", ",")
+                        motivo = motivo_descarte(boas, n / SR, necessaria)
                     tentados.append(dict(texto=dito_, motivo=motivo))
                 r["textos_tentados"] = tentados
             if detalhes:
@@ -812,7 +826,7 @@ def executar(a):
                 r["referencia"] = detalhes[nome]["referencia"]
                 if detalhes[nome].get("anterior"):
                     r["tomada_de_rodada_anterior"] = True
-                elif melhores and "passa_da_janela_s" not in info:
+                elif melhores and not info.get("ultimo_recurso"):
                     melhores.guardar(r["personagem"], r["texto"], pasta/"trechos"/f"{nome}.wav",
                                      palavras=notas.get(nome), referencia=detalhes[nome]["referencia"],
                                      guiada=detalhes[nome]["guiada"], origem=pasta.name)
@@ -856,7 +870,7 @@ def executar(a):
                     if fala_original is not None:
                         r["entonacao_do_ator_st"] = round(medir_vida(fala_original), 2)
                 if not r["referencia_compativel"]:
-                    avisos.append("Voz de referência diferente da emoção da fala: a que combina não saiu com boa pronúncia.")
+                    avisos.append("Referência alternativa selecionada. Confira o registro e a pronúncia.")
             if a.neural and nome in expressoes:
                 r["expressao"] = expressoes[nome]
                 r["entonacao_guiada"] = bool(r.get("entonacao_guiada"))

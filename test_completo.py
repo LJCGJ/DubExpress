@@ -105,6 +105,21 @@ class ProjetoFalso(unittest.TestCase):
         linhas = completo.montar_roteiro(self.projeto, falas, nomes)
         self.assertAlmostEqual(linhas[0]["end"], 2.22)
 
+    def test_direcao_integrada_preserva_interrupcao_e_personagem(self):
+        _, _, falas, _ = completo.ler_projeto(self.projeto)
+        falas[0]["source_text"] = "Why? Crazy?"
+        self.gravar("segments.json", falas)
+        self.gravar("direcao.json", {"SEG_0001": [
+            dict(ingles="Why?", texto="Por quê?", inicio=1., fim=1.8, personagem="C2"),
+            dict(ingles="Crazy?", texto="Maluca?", inicio=4.2, fim=5.0, estilo="tenso")]})
+        _, pasta, _ = self.rodar("--direcao", self.projeto/"direcao.json", "--tomadas", 1,
+                                 tomada=lambda t: som(560))
+        plano = dub.json_ler(pasta/"roteiro.json")
+        self.assertEqual([l["start"] for l in plano if l.get("direcao")], [1., 4.2])
+        self.assertEqual(plano[0]["character_id"], plano[1]["character_id"])
+        self.assertEqual(plano[2]["estilo"], "tenso")
+        self.assertEqual(dub.json_ler(pasta/"resumo.json")["direcao_manual"], ["SEG_0001", "SEG_0001_p2"])
+
     def test_fala_que_nao_cabe_pega_o_tempo_que_sobra_na_vizinha_colada(self):
         linhas = [dict(segment_id="A", start=0.0, end=4.0, target_text="a"),
                   dict(segment_id="B", start=4.0, end=4.3, target_text="b"),   # precisa de 0,6
@@ -410,15 +425,13 @@ class ProjetoFalso(unittest.TestCase):
         self.assertEqual((resumo["pendentes"], resumo["conflitos"]), ([], ["SEG_0001"]))
         self.assertIn("Conflito", (saida / "relatorio.md").read_text(encoding="utf-8"))
 
-    def test_fala_que_invadiria_a_seguinte_acelera_so_o_bastante_para_nao_invadir(self):
-        # 2,3 s: a 1,08× entraria na fala seguinte; a 1,21× termina antes dela.
-        codigo, saida, _ = self.rodar("--sem-replanejar", "--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(2300))
+    def test_ultimo_recurso_respeita_teto_mesmo_com_risco_de_conflito(self):
+        _, saida, _ = self.rodar("--sem-replanejar", "--tomadas", 1, "--ate", 4.5, tomada=lambda t: som(2300))
         r = json.loads((saida / "relatorio.json").read_text(encoding="utf-8"))[0]
-        self.assertNotIn("conflito", r)
-        self.assertTrue(1.15 < r["taxa"] <= 1.25)
-        self.assertTrue(any("para não entrar na fala seguinte" in a for a in r["avisos"]))
-        previa = motor.ler(saida / "previa.wav")
-        self.assertLess(motor.rms(previa[round(2.95 * motor.SR):round(3.0 * motor.SR)]), .001)
+        self.assertLessEqual(r["taxa"], 1.15)
+        self.assertTrue(r["passa_da_janela_s"] > 0)
+        self.assertTrue(r["ultimo_recurso"])
+        self.assertFalse(any("para não entrar" in a for a in r["avisos"]))
 
     def test_voz_de_outro_personagem_troca_a_fala_de_dono(self):
         # A terceira fala está com a Lucia (210 Hz), mas a voz dela no original é a do Zé (140 Hz).
