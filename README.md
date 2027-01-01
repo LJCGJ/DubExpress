@@ -1,5 +1,90 @@
 # DubExpress 0.1 • laboratório local de dublagem
 
+## Rodada 32 • proteção de música e de falas incertas
+
+No Windows, use a opção `-Completo` com qualidade média ou alta.
+
+```powershell
+.\Dublar.ps1 -Video "D:\Videos\trailer.mp4" -Qualidade medio -Completo
+```
+
+O resultado revisado pelo DubExpress fica em
+`resultados\<execução>\completo\dublado.pt-BR.mp4`. A prévia do Dub no diretório
+acima é intermediária. A opção rápida sem `-Completo` executa apenas o Dub,
+que pode tratar canto como fala. O Dub já produziu transcrições, traduções e
+áudio próprios quando o DubExpress recebe o projeto. A proteção da R32 começa
+antes da revisão de texto, da seleção de referências e da síntese do DubExpress.
+
+### Como conferir a seleção
+
+Em `conteudo.json`, cada segmento recebe uma decisão e um motivo.
+
+- **dublar** libera o diálogo para o roteiro.
+- **preservar** mantém música, efeitos e idiomas identificados como fictícios.
+- **revisar** mantém o original nos casos incertos, incluindo transições de
+  canto para fala, sobreposição com um trecho protegido ou idioma divergente.
+
+A análise acústica usa notas sustentadas, estabilidade de tom e relação entre
+a voz e o fundo. Uma voz infantil ou expressiva pode ser confundida com canto.
+A identificação de idioma para projetos transcritos pelo áudio usa o reconhecedor
+local quando disponível e agrupa falas curtas próximas. Abaixo de 1,5 s de áudio
+acumulado pode faltar evidência. Sem o reconhecedor, por exemplo ao usar
+`--sem-conferencia`, o programa avisa que só dispõe das marcações de idioma.
+Um idioma diferente do esperado vai para revisão. Uma língua fictícia sem
+marcação pode ser reconhecida como um idioma real. Confira o relatório e marque
+os casos conhecidos do jogo. Não há garantia de identificação universal.
+
+Apenas falas com voz montada substituem a região correspondente do áudio
+original. Intervalos sem diálogo, recusados ou protegidos conservam o áudio
+de origem. O arquivo WAV mantém as amostras estéreo originais a 44,1 kHz nas
+regiões protegidas. A codificação AAC do MP4 é com perdas. Se a cena inteira
+for protegida, o programa preserva o áudio, sem sintetizar falas ou embutir
+uma faixa vazia de legendas.
+
+### Rever um projeto existente
+
+Com o ambiente do modo completo já preparado e o FFmpeg no PATH, use pastas
+de saída novas. A primeira chamada apenas analisa e registra as decisões.
+A segunda aplica correções locais. Ajuste os caminhos à sua instalação.
+
+```powershell
+$py = ".\.venv-onnx\Scripts\python.exe"
+$projeto = "resultados\<execução>\projeto"
+$modelo = ".dub-portatil\modelos\chatterbox"
+& $py completo.py $projeto analise --modelo-onnx $modelo --analisar-conteudo
+& $py completo.py $projeto revisado --modelo-onnx $modelo --protecao protecao.json
+```
+
+O mesmo arquivo pode ser passado a `Dublar.ps1` com `-Completo -Protecao protecao.json`.
+Use os IDs e copie exatamente o `source_text` de `segments.json` para `origem`.
+Uma chave desconhecida, transcrição diferente ou intervalo inválido interrompe a execução.
+No exemplo abaixo, uma fala fictícia é preservada, um diálogo marcado por engano
+é liberado e só a parte falada de um terceiro segmento é dublada.
+
+```json
+{
+  "SEG_0001": {"origem": "Zor an veth.", "acao": "preservar"},
+  "SEG_0002": {"origem": "Are you ready?", "acao": "dublar"},
+  "SEG_0003": {
+    "origem": "Stay here. [singing]",
+    "acao": "dublar",
+    "inicio": 12.1,
+    "fim": 13.2,
+    "fonte": "Stay here.",
+    "texto": "Fica aqui."
+  }
+}
+```
+
+Os tempos são absolutos no arquivo de entrada em segundos. Um recorte exige
+texto e tradução novos e invalida a tomada antiga. O restante fica protegido.
+Quando canto e fala são simultâneos, mantenha o original se a voz cantada não
+puder ser isolada. Repita `--protecao` ao retomar um roteiro com `--roteiro`.
+
+A revisão de pronúncia diferencia “mães” de “mais”. O corte de silêncio
+mantém até 100 ms adicionais de som fraco contínuo ao fim de uma tomada.
+Isso ajuda a preservar consoantes finais, sem medir ou eliminar o sotaque.
+
 ## Rodada 31 • elenco e revisão técnica
 
 O modo completo continua aceitando um vídeo novo sem direção manual. A R31

@@ -15,6 +15,7 @@ Nada é escrito na pasta do projeto do Dub.
 import argparse
 import gc
 import conferir
+import conteudo
 import intencao
 import hashlib
 import json
@@ -123,7 +124,7 @@ def cache_da_fala(projeto, fala):
     return p if re.fullmatch(r"[\w-]+", h) and not fala.get("pending_audio") and p.is_file() else None
 
 
-def juntar_frases(linhas):
+def juntar_frases(linhas, proteger=()):
     """A frase partida em falas seguidas do mesmo personagem vira uma fala só.
 
     Uma tomada inteira aproveita a janela somada e mantém a pausa expressiva, em
@@ -135,6 +136,8 @@ def juntar_frases(linhas):
     sumiram = 0
     for g in reversed(adaptar.grupos(cena)):
         partes = [linhas[k] for k in g]
+        if conteudo.cruza(partes[0]["start"], partes[-1]["end"], proteger):
+            continue
         if any(p.get("direcao") or p.get("overlapped") or p.get("voz_ambigua") or not p.get("target_text") for p in partes):
             continue
 
@@ -1021,27 +1024,26 @@ def nivel_da_voz(voz, guia):
     return float(np.clip(a / b, .5, 4.)) if a > 1e-4 and b > 1e-4 else 1.
 
 
-def mixar(pasta, fundo, guia, video, linhas, relatorio):
-    """Voz + fundo do jogo. Com vídeo, sai o MP4 final; sem, só o áudio."""
-    voz = ler(pasta / "previa.wav")
-    ganho = nivel_da_voz(voz, guia) if guia is not None else 1.
-    mixagem = pasta / "dublagem.wav"
-    filtro = (f"[0:a]aresample=44100,volume={ganho:.4f},pan=stereo|c0=c0|c1=c0[v];"
-              "[1:a]aresample=44100,aformat=channel_layouts=stereo[f];"
-              "[f][v]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[m]")
-    ff("-i", pasta / "previa.wav", "-i", fundo, "-filter_complex", filtro,
-       "-map", "[m]", "-c:a", "pcm_s16le", mixagem)
-    legenda(linhas, relatorio, pasta / "dublado.pt-BR.srt")
+def mixar(pasta, fundo, guia, video, linhas, relatorio, fonte=None, proteger=()):
+    """Substitui somente as falas efetivamente montadas e mantém o original nas lacunas."""
+    import mixagem
+    tem_voz = any(r["audio"] for r in relatorio)
+    ganho = nivel_da_voz(ler(pasta / "previa.wav"), guia) if tem_voz and guia is not None else 1.
+    mix = mixagem.montar(pasta, fonte or video or fundo, fundo, linhas, relatorio, ganho, proteger)
+    srt = pasta / "dublado.pt-BR.srt"
+    legenda(linhas, relatorio, srt)
     if video is None:
-        return mixagem
+        return mix
     final = pasta / "dublado.pt-BR.mp4"
-    ff("-i", video, "-i", mixagem, "-i", pasta / "dublado.pt-BR.srt",
-       "-map", "0:v:0", "-map", "1:a:0", "-map", "0:a:0?", "-map", "2:s:0",
-       "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-c:s", "mov_text",
-       "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:s:0", "0",
-       "-metadata:s:a:0", "language=por", "-metadata:s:a:0", "title=Português • voz sintética (IA)",
-       "-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=Áudio original",
-       "-metadata:s:s:0", "language=por", "-shortest", final)
+    subs = ["-i", srt] if tem_voz else []
+    mapa = ["-map", "2:s:0", "-c:s", "mov_text", "-disposition:s:0", "0",
+            "-metadata:s:s:0", "language=por"] if tem_voz else []
+    ff("-i", video, "-i", mix, *subs, "-map", "0:v:0", "-map", "1:a:0", "-map", "0:a:0?", *mapa,
+       "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+       "-disposition:a:0", "default", "-disposition:a:1", "0",
+       "-metadata:s:a:0", "language=por" if tem_voz else "language=und",
+       "-metadata:s:a:0", "title=Português • voz sintética (IA)" if tem_voz else "title=Original preservado",
+       "-metadata:s:a:1", "title=Áudio original", final)
     return final
 
 
@@ -1322,6 +1324,22 @@ def conferencia(a):
     return pasta
 
 
+def analisar_conteudo(a, meta, falas, original, fundo):
+    regras = json_ler(a.protecao) if a.protecao else None
+    idioma = (meta.get("request") or {}).get("source_lang") or "en"
+    local = conferencia(a) if meta.get("transcript_source") == "áudio" else None
+    detectar = conferir.Conferente(local).idioma if local else None
+    candidatas, plano = conteudo.analisar(falas, original, ler(fundo), regras, idioma, detectar)
+    for item in plano["segmentos"]:
+        if item["acao"] != "dublar":
+            print(f'{item["id"]} {item["inicio"]:.2f}s • {item["acao"]} • {item["motivo"]}')
+    if not plano["acustica"] and falas:
+        print("Aviso: análise acústica indisponível. Confira requirements-timbre.txt e a guia.")
+    if not detectar:
+        print("Aviso: sem detecção independente de idioma. Revise trechos em outros idiomas.")
+    return candidatas, plano
+
+
 def rodar(a):
     projeto, meta, falas, nomes = ler_projeto(a.projeto)
     pasta = a.saida.resolve()
@@ -1337,9 +1355,32 @@ def rodar(a):
         raise ValueError("--seguir-melodia exige o ajuste de timbre.")
     if a.roteiro and a.direcao:
         raise ValueError("Escolha --roteiro ou --direcao.")
+    if pasta.exists():
+        raise ValueError("Use uma pasta de saída nova para manter os testes anteriores.")
+    video = a.video or (Path(meta["video"]) if meta.get("video") and Path(meta["video"]).is_file() else None)
+    fonte = projeto / (meta.get("audio_hq") or "source_44k.wav")
+    original = ler(guia)
+    falas, plano = analisar_conteudo(a, meta, falas, original, fundo)
+    proteger = plano["proteger"]
+    if not fonte.is_file():
+        fonte = video
+    if proteger and not fonte and not (a.analisar_conteudo or a.revisar):
+        raise ValueError("Falta a faixa original para preservar o conteúdo. Informe --video.")
+    if a.analisar_conteudo or (not falas and not a.roteiro):
+        pasta.mkdir(parents=True)
+        json_gravar(pasta / "conteudo.json", plano)
+        if not a.analisar_conteudo and not a.revisar:
+            mixar(pasta, fundo, None, video, [], [], fonte, proteger)
+            json_gravar(pasta / "resumo.json", dict(falas=0, dubladas=0, conteudo=plano))
+            (pasta / "relatorio.md").write_text("# Áudio original preservado\n\nConfira conteudo.json.\n", encoding="utf8")
+        print("Decisões de conteúdo:", pasta / "conteudo.json")
+        return 0
     if a.roteiro:
         # Roteiro já revisado. As vozes ficam ao lado dele, de uma execução anterior.
         linhas = json_ler(a.roteiro.resolve())
+        if any(conteudo.cruza(l["start"], l["end"], proteger) for l in linhas):
+            raise ValueError("Roteiro revisado invade áudio protegido. Confira --protecao.")
+        conteudo.delimitar(linhas, proteger)
         vozes = a.roteiro.resolve().parent / "vozes.json"
         if not vozes.is_file():
             raise ValueError(f"Falta vozes.json ao lado de {a.roteiro}. Gere os dois com --revisar.")
@@ -1348,7 +1389,6 @@ def rodar(a):
         preparo = pasta.with_name(pasta.name + ".roteiro") if not a.revisar else pasta
         if preparo.exists():
             raise ValueError(f"A pasta {preparo} já existe. Use um nome novo.")
-        original = np.frombuffer(ff("-i", guia, "-ar", SR, "-ac", 1, "-f", "f32le", "-"), "<f4")
         # Os WAVs do cache já foram sintetizados com o elenco anterior às correções.
         # Não atribua a gravação de um personagem ao novo dono da fala.
         referencias_dub = montar_roteiro(projeto, [dict(f) for f in falas], nomes)
@@ -1396,7 +1436,7 @@ def rodar(a):
             if f["segment_id"] in misturadas:
                 f["overlapped"] = True
         falas_do_dub = copy.deepcopy(falas)
-        juntadas = juntar_frases(falas)
+        juntadas = juntar_frases(falas, proteger)
         if juntadas:
             print(f"Frases partidas juntadas: {juntadas} fala(s) a menos.")
         medida = expressoes(falas, original)
@@ -1453,10 +1493,16 @@ def rodar(a):
         linhas = montar_roteiro(projeto, falas, nomes, a.de, a.ate)
         if not linhas:
             raise ValueError("Nenhuma fala para dublar nesse trecho.")
+        conteudo.delimitar(linhas, proteger)
         preparo.mkdir(parents=True)
+        json_gravar(preparo / "conteudo.json", plano)
         # A voz de cada personagem sai de todas as falas dele, não só do trecho pedido.
         emergencias = set()
-        mapa, avisos_voz = montar_referencias(referencias_dub, preparo / "vozes", elenco, emergencias)
+        if any(l.get("audio_reserva") for l in referencias_dub) or (a.vozes_do_dub and not a.vozes):
+            mapa, avisos_voz = montar_referencias(referencias_dub, preparo / "vozes", elenco, emergencias)
+        else:
+            # Um recorte aprovado manualmente não pode reutilizar a síntese da frase mista.
+            mapa, avisos_voz = {}, []
         if not a.vozes_do_dub:
             # Padrão, como na V4: a voz clonada é a do próprio personagem no vídeo.
             mapa, extras, recusadas = referencias_originais(
@@ -1522,7 +1568,7 @@ def rodar(a):
         for rodada in a.anteriores:
             print(f"Aproveitadas de {rodada.name}: {Melhores(guardadas).importar_rodada(rodada)} tomada(s).")
     argumentos = dict(
-        fonte=a.roteiro, saida=pasta, neural=True, roteiro_revisado=True, roteiro=False, wavs=None, limite=None,
+        fonte=a.roteiro, saida=pasta, proteger=proteger, neural=True, roteiro_revisado=True, roteiro=False, wavs=None, limite=None,
         video=None, guia=guia, vozes=vozes, autorizo_vozes=True, tomadas=a.tomadas,
         seguir_melodia=getattr(a, "seguir_melodia", False),
         ajustar_timbre=timbre_disponivel(a), modelo_onnx=a.modelo_onnx, device="cpu",
@@ -1537,7 +1583,7 @@ def rodar(a):
     gc.collect()
     relatorio = json_ler(pasta / "relatorio.json")
     linhas = json_ler(pasta / "roteiro.json")
-    if not any(r["audio"] for r in relatorio):
+    if not any(r["audio"] for r in relatorio) and not (proteger and fonte):
         raise ValueError("Nenhuma fala coube. Veja o painel e revise o roteiro.")
     janelas = {}
     apertadas = [r["id"] for r in relatorio if "passa_da_janela_s" in r or r.get("taxa", 1) > LIMITE + .005]
@@ -1545,6 +1591,7 @@ def rodar(a):
         # Segunda passada: agora se sabe quanto cada fala dura de verdade. As janelas são
         # refeitas com essa medida e a escolha é repetida; as tomadas voltam do cache.
         janelas = replanejar(linhas, duracoes_medidas(pasta, relatorio), antes=a.antecipar)
+        conteudo.delimitar(linhas, proteger)
         primeira = pasta.with_name(pasta.name + ".passada1")
         if primeira.exists():
             raise ValueError(f"A pasta {primeira} já existe. Use um nome novo.")
@@ -1556,9 +1603,10 @@ def rodar(a):
         codigo = executar(SimpleNamespace(**dict(argumentos, fonte=segundo / "roteiro.json")))
         relatorio = json_ler(pasta / "relatorio.json")
         linhas = json_ler(pasta / "roteiro.json")
-    video = a.video or (Path(meta["video"]) if meta.get("video") and Path(meta["video"]).is_file() else None)
-    final = mixar(pasta, fundo, ler(guia), video, linhas, relatorio)
+    json_gravar(pasta / "conteudo.json", plano)
+    final = mixar(pasta, fundo, original, video, linhas, relatorio, fonte, proteger)
     dados = resumo(relatorio, avisos_voz)
+    dados["conteudo"] = plano
     por_cima = sobreposicoes_de_voz(pasta, linhas, relatorio)
     dados.update(personagens_corrigidos=sorted(trocas), traducao_revisada=sorted(mudancas),
                  conflitos_de_voz=por_cima, janelas_refeitas=janelas,
@@ -1575,6 +1623,11 @@ def rodar(a):
     dados["direcao_manual"] = [l["segment_id"] for l in linhas if l.get("direcao")]
     json_gravar(pasta / "resumo.json", dados)
     relatorio_da_rodada(relatorio, dados, json_ler(vozes), pasta / "relatorio.md", linhas, recusas_de_texto)
+    with (pasta / "relatorio.md").open("a", encoding="utf8") as doc:
+        doc.write("\n## Áudio preservado e trechos para revisão\n\n")
+        for item in plano["segmentos"]:
+            if item["acao"] != "dublar":
+                doc.write(f'- {item["inicio"]:.2f}–{item["fim"]:.2f} s • {item["id"]} • {item["acao"]} • {item["motivo"]}\n')
     print(f"{dados['dubladas']}/{dados['falas']} falas dubladas, {dados['interpretadas']} interpretadas "
           f"({dados['entonacao_guiada']} seguindo a fala original), {dados['voz_de_reserva']} com a voz de reserva.")
     if dados["pendentes"]:
@@ -1587,6 +1640,8 @@ def parser():
     p = argparse.ArgumentParser(description="Do projeto do Dub ao MP4 final, com voz interpretada.")
     p.add_argument("projeto", type=Path, help="Pasta do projeto do Dub (project.json, segments.json)")
     p.add_argument("saida", type=Path, help="Pasta nova para o resultado")
+    p.add_argument("--analisar-conteudo", action="store_true", help="Gravar conteudo.json sem gerar vozes")
+    p.add_argument("--protecao", type=Path, help="JSON local com decisões de conteúdo por segmento")
     p.add_argument("--video", type=Path, help="Vídeo de origem, se o do projeto mudou de lugar")
     p.add_argument("--modelo-onnx", type=Path, default=Path(__file__).resolve().parent / "modelos" / "chatterbox")
     p.add_argument("--revisar", action="store_true", help="Só gera roteiro.json e as vozes, para conferir antes")

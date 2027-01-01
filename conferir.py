@@ -44,6 +44,9 @@ def parecidas(a, b):
     """Mesma palavra, ou quase: o reconhecedor troca uma letra com frequência."""
     if a == b:
         return True
+    # A tolerância ortográfica escondia trocas audíveis de nasalização.
+    if {a, b} in ({"maes", "mais"}, {"mae", "mai"}, {"pao", "pau"}, {"mao", "mau"}):
+        return False
     if min(len(a), len(b)) < 4 or abs(len(a) - len(b)) > 1:
         return False
     # Distância de edição até 1.
@@ -112,6 +115,15 @@ class Conferente:
         if not all((pasta / n).is_file() for n in ARQUIVOS):
             raise ValueError(f"Reconhecedor ausente em {pasta}. Rode: python completo.py --baixar-modelo")
         self.modelo = WhisperModel(str(pasta), device="cpu", compute_type="int8", cpu_threads=threads)
+
+    def idioma(self, x):
+        """Detecção independente do idioma forçado pelo transcritor do Dub."""
+        from scipy.signal import resample_poly
+        audio = resample_poly(np.asarray(x[:30*SR], "f"), 2, 3)
+        # O texto é um gerador preguiçoso. Só usamos a identificação de idioma.
+        _, info = self.modelo.transcribe(audio, language=None, beam_size=1, vad_filter=False,
+                                         condition_on_previous_text=False)
+        return info.language, float(info.language_probability)
 
     def ouvir(self, x, idioma="pt"):
         """Texto reconhecido num áudio mono a 24 kHz."""

@@ -919,6 +919,10 @@ def executar(a):
                     if voz:
                         r["desvio_inicio_ms"] = round((voz[0][0]-bb[0][0])*1000/SR)
                         r["desvio_fim_ms"] = round((voz[-1][1]-bb[-1][1])*1000/SR)
+            if sobra is not None and len(sobra):
+                from conteudo import cruza
+                if cruza(fim/SR, (fim+len(sobra))/SR, getattr(a, "proteger", ())):
+                    raise ValueError("Tomada invadiria áudio protegido. Mantido o original, revise a duração.")
             salvar(pasta/"trechos"/f"{i}_antes.wav", x)
             salvar(pasta/"trechos"/f"{i}_depois.wav", y)
             trilha[ini:fim] = y

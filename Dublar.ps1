@@ -30,6 +30,7 @@ param(
     # Opcional, com -ModeloTexto: segundo modelo GGUF, maior, so para as falas problematicas e as intensas.
     [Parameter(ParameterSetName='Dublar')][string]$ModeloTextoMaior,
     [Parameter(ParameterSetName='Dublar')][string]$Direcao,
+    [Parameter(ParameterSetName='Dublar')][string]$Protecao,
     [Parameter(ParameterSetName='Dublar')][switch]$SeguirMelodia,
     [switch]$Offline
 )
@@ -41,6 +42,9 @@ if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
 }
 if ($PSCmdlet.ParameterSetName -eq 'Dublar') {
     if ($SeguirMelodia -and -not $Completo) { throw 'Use -SeguirMelodia com -Completo.' }
+    if ($Protecao -and (-not $Completo -or $Qualidade -eq 'minimo' -or -not (Test-Path -LiteralPath $Protecao -PathType Leaf))) {
+        throw 'Use -Protecao com -Completo, qualidade medio ou alto e um JSON local existente.'
+    }
     if ($Direcao -and (-not $Completo -or -not (Test-Path -LiteralPath $Direcao -PathType Leaf))) {
         throw 'Use -Direcao com -Completo e um JSON local existente.'
     }
@@ -175,6 +179,7 @@ function Executar-Completo([string]$Projeto, [string]$Destino, [string]$Origem) 
         }
         Write-Host 'A traducao sera revisada com o contexto da cena. Conte cerca de 10 segundos por fala.'
     }
+    if ($Protecao) { $extras += @('--protecao', (Resolve-Path -LiteralPath $Protecao).Path) }
     if ($SeguirMelodia) { $extras += @('--seguir-melodia') }
     if ($Direcao) { $extras += @('--direcao', (Resolve-Path -LiteralPath $Direcao).Path) }
     Write-Host 'Interpretando as falas. Em CPU, conte varios segundos por fala.'
@@ -229,6 +234,9 @@ try {
     [void][IO.Directory]::CreateDirectory($saida)
     $projeto = Join-Path $saida 'projeto'
     $final = Join-Path $saida 'dublado.pt-BR.mp4'
+    if ($Completo -and $Qualidade -ne 'minimo') {
+        $final = Join-Path $saida 'previa-do-dub-sem-revisao.mp4'
+    }
     Write-Host "Pasta desta execucao: $saida"
 
     if ($TesteSegundos) {
@@ -247,7 +255,10 @@ try {
     )
     Executar-Dub -Parametros $opcoes
     Confirmar-Video $final
-    Write-Host "Video gerado: $final" -ForegroundColor Green
+    if (-not $Completo -or $Qualidade -eq 'minimo') {
+        Write-Host "Video gerado: $final" -ForegroundColor Green
+        Write-Host 'Para proteger canto e revisar idiomas pelo DubExpress use -Completo -Qualidade medio.'
+    }
     if ($Completo) {
         if ($Qualidade -eq 'minimo') {
             Write-Warning 'O modo completo precisa da voz separada do fundo. Use -Qualidade medio ou alto.'
@@ -259,7 +270,10 @@ try {
             $interpretado = Join-Path $pastaCompleta 'dublado.pt-BR.mp4'
             Confirmar-Video $interpretado
             Write-Host "Video com voz interpretada: $interpretado" -ForegroundColor Green
-            Write-Host ("Confira as falas: " + (Join-Path $pastaCompleta 'painel.html'))
+            Write-Host ("Decisoes sobre canto, idioma e efeitos: " + (Join-Path $pastaCompleta 'conteudo.json'))
+            if (Test-Path -LiteralPath (Join-Path $pastaCompleta 'painel.html')) {
+                Write-Host ("Confira as falas: " + (Join-Path $pastaCompleta 'painel.html'))
+            }
             if ($codigo -eq 2) { Write-Warning 'Alguma fala ficou sem dublagem. O painel mostra qual e por que.' }
         }
     }

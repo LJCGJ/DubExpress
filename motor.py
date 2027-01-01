@@ -72,7 +72,18 @@ def recorte(x):
     b = blocos(x, margem=3)
     if not b:
         raise ValueError("Sem sinal de fala utilizável")
-    return x[b[0][0]:b[-1][1]]
+    # Uma fricativa final fraca pode cair abaixo do limiar do corpo da fala.
+    # Estenda apenas se há sinal contíguo. Nunca busque outra palavra após a pausa.
+    fim = b[-1][1]
+    cauda = envelope(x[fim:fim+10*STEP])
+    if len(cauda) >= 2:
+        limiar = max(.001, .009*float(np.max(envelope(x))))
+        quieto = cauda <= limiar
+        pausas = np.flatnonzero(quieto[:-1] & quieto[1:])
+        ativo = int(pausas[0]) if len(pausas) else len(cauda)
+        if ativo >= 2:
+            fim += ativo*STEP
+    return x[b[0][0]:fim]
 
 
 def compactar(x, maximo=.22):

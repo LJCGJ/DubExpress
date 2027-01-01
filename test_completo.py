@@ -789,6 +789,31 @@ class ProjetoFalso(unittest.TestCase):
         resumo = json.loads((saida / "resumo.json").read_text(encoding="utf-8"))
         self.assertEqual(resumo["aceleradas_alem_de_1_08"], 1)
 
+    def test_canto_fica_fora_da_sintese_e_da_legenda(self):
+        falas = dub.json_ler(self.projeto/"segments.json")
+        falas[1].update(kind="singing", target_text="Não deve sair.")
+        self.gravar("segments.json", falas)
+        original = motor.ler(self.projeto/"voz.wav") + motor.ler(self.projeto/"fundo.wav")
+        motor.salvar(self.projeto/"source_44k.wav", original)
+        _, saida, _ = self.rodar("--tomadas", 1)
+        self.assertNotIn("Não deve sair.", [x["texto"] for x in self.chamadas])
+        self.assertNotIn("Não deve sair.", (saida/"dublado.pt-BR.srt").read_text(encoding="utf8"))
+        mix = motor.ler(saida/"dublagem.wav")
+        self.assertGreater(motor.rms(mix[3*motor.SR:4*motor.SR]), .08)
+        self.assertEqual(dub.json_ler(saida/"conteudo.json")["proteger"], [[3.,4.]])
+
+    def test_tomada_que_invade_canto_preserva_o_original_inteiro(self):
+        falas = dub.json_ler(self.projeto/"segments.json")
+        falas[1].update(kind="singing", start=2.)
+        self.gravar("segments.json", falas)
+        motor.salvar(self.projeto/"source_44k.wav", motor.ler(self.projeto/"voz.wav"))
+        codigo, saida, _ = self.rodar("--ate", 2., "--tomadas", 1, tomada=lambda t: som(2200))
+        self.assertEqual(codigo, 2)
+        r = dub.json_ler(saida/"relatorio.json")[0]
+        self.assertFalse(r["audio"])
+        self.assertIn("protegido", str(r["avisos"]))
+        self.assertGreater(motor.rms(motor.ler(saida/"dublagem.wav")[motor.SR:2*motor.SR]), .08)
+
     def test_revisar_para_antes_da_voz(self):
         codigo, saida, tela = self.rodar("--revisar")
         self.assertEqual(codigo, 0)
