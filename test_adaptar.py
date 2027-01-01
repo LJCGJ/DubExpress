@@ -60,6 +60,16 @@ class Checagens(unittest.TestCase):
         self.assertEqual(fidelidade("You're fucking dead!", "Sai!", [{"en": "fucking dead", "pt": None}]), ["dead"])
         self.assertEqual(fidelidade("You're fucking dead!", "Você tá morta!", [{"en": "dead", "pt": "morta"}]), [])
 
+    def test_interrogacao_com_exclamacao_continua_pergunta(self):
+        self.assertIsNone(aceitavel("Louca?!", "Crazy?"))
+        self.assertIn("pergunta", aceitavel("Louca!", "Crazy?"))
+
+    def test_parte_de_fala_interrompida_fala_com_quem_a_primeira_falava(self):
+        from adaptar import _ouvinte
+        cena = [dict(nome="Lucia", genero="female"), dict(nome="Jason", pai="S34"), dict(nome="Policial", genero="male"),
+                dict(nome="Jason", pai="S34")]
+        self.assertEqual(_ouvinte(cena, 3)["nome"], "Lucia")
+
     def test_em_fala_de_duas_palavras_a_proposta_so_entra_como_alternativa(self):
         from adaptar import escolher
         falas = [dict(nome="Ana", source_text="I'm driving.", target_text="Eu tô dirigindo.", start=0, end=1)]

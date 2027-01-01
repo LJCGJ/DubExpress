@@ -692,7 +692,7 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
     refaz as falas em que o primeiro perdeu sentido e as falas intensas (provocação, ameaça,
     ordem); com `"todas"`, refaz todas. Os dois não ficam na memória ao mesmo tempo.
     """
-    cena = [dict(nome=nomes.get(f.get("character_id"), "Alguém"), genero=generos.get(f.get("character_id")),
+    cena = [dict(nome=nomes.get(f.get("character_id"), "Alguém"), genero=generos.get(f.get("character_id")), pai=f.get("pai"),
                  source_text=f.get("source_text") or "", target_text=(f.get("target_text") or "").strip(),
                  start=f["start"], end=f["end"], expressao=medida.get(f["segment_id"], 0)) for f in falas]
     mudancas, recusas = {}, {}
@@ -854,7 +854,8 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
                     nova, velha = len(perdeu(k, cena[k]["target_text"])), len(perdeu(k, antes))
                     texto_novo = cena[k]["target_text"]
                     risco_novo = set(intencao.alertas(cena[k]["source_text"], texto_novo)) - set(perdeu(k, antes))
-                    if nova > velha or risco_novo or (curta_ and nova >= velha):
+                    # Sem texto anterior (parte de fala dividida, sem rascunho) não há para onde voltar.
+                    if antes and (nova > velha or risco_novo or (curta_ and nova >= velha)):
                         falta = perdeu(k, texto_novo)
                         motivo = "perdeu: " + ", ".join(falta) if falta else "empate com o texto anterior"
                         recusar(k, f"normal: «{texto_novo}» ({motivo})")
@@ -877,6 +878,14 @@ def revisar_traducao(falas, nomes, generos, medida, adaptador, de=None, ate=None
                     v for v in f.pop("alternativas_antes", []) if v not in f.get("alternativas", [])]
                 fechar_fala(k)
             pendentes = de_novo
+    # Parte de fala dividida que ficou sem tradução: a divisão é desfeita, para a fala não sumir.
+    for k in sorted((k for k in dentro if falas[k].get("pai") and not cena[k]["target_text"]), reverse=True):
+        irma = next((j for j in range(len(falas)) if j != k and falas[j].get("pai") == falas[k]["pai"]), None)
+        if irma is not None:
+            falas[irma]["source_text"] = " ".join(sorted((falas[irma]["source_text"], falas[k]["source_text"]),
+                                                         key=lambda t: t != falas[min(irma, k)]["source_text"]))
+            falas[irma]["divisao_desfeita"] = True
+            recusar(irma, f"divisão desfeita: «{falas[k]['source_text']}» ficou sem tradução")
     for k in dentro:
         for chave in ("proposta_recusada", "texto_do_pequeno", "revisao_do_pequeno", "alternativas_antes"):
             falas[k].pop(chave, None)

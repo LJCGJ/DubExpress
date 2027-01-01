@@ -217,6 +217,9 @@ def _fim(texto):
     t = texto.rstrip(' "”’\'')
     if t.endswith(("...", "…")):
         return "…"
+    # "?!" é pergunta: o modelo pequeno gosta de escrever "Louca?!" para "Crazy?".
+    if t.endswith(("?!", "!?")):
+        return "?"
     return t[-1] if t[-1:] in "?!" else "."
 
 
@@ -321,6 +324,13 @@ def grupos(falas):
 
 def _ouvinte(falas, primeiro, ultimo=None):
     ultimo = primeiro if ultimo is None else ultimo
+    # A segunda parte de uma fala interrompida continua dirigida a quem a primeira era:
+    # "Why?" ... (o policial corta) ... "Crazy?" ainda é com a Lucia, não com o policial.
+    pai = falas[primeiro].get("pai")
+    if pai:
+        irma = next((j for j in range(primeiro) if falas[j].get("pai") == pai), None)
+        if irma is not None:
+            return _ouvinte(falas, irma)
     return next((falas[j] for j in (primeiro - 1, ultimo + 1, primeiro - 2, ultimo + 2)
                  if 0 <= j < len(falas) and falas[j]["nome"] != falas[primeiro]["nome"]), None)
 
